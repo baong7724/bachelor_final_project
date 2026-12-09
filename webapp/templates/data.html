@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block heading %}Dữ liệu{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="controls">
+    <div class="field"><label>Từ ngày</label><input type="date" id="from"></div>
+    <div class="field"><label>Đến ngày</label><input type="date" id="to"></div>
+    <div class="field"><label>Đại lượng</label>
+      <select id="field">
+        <option value="p_thuc_phat_mw">Công suất P (MW)</option>
+        <option value="ghi">Bức xạ GHI</option>
+        <option value="air_temp">Nhiệt độ</option>
+        <option value="cloud_opacity">Độ che phủ mây</option>
+      </select>
+    </div>
+    <button onclick="loadData()">Xem</button>
+    <button class="ghost" onclick="exportCsv()">Xuất CSV</button>
+  </div>
+</div>
+<div class="card"><div class="chart-wrap"><canvas id="chart"></canvas></div></div>
+<div class="card"><h3>Bảng dữ liệu (<span id="cnt">0</span> bản ghi)</h3>
+  <div style="max-height:340px;overflow:auto"><table id="tbl"><thead>
+    <tr><th>Thời điểm</th><th>P (MW)</th><th>GHI</th><th>Nhiệt độ</th><th>Mây</th><th>Quan trắc</th></tr>
+  </thead><tbody></tbody></table></div>
+</div>
+{% endblock %}
+{% block script %}
+<script>
+let CHART_OBJ, LAST = [];
+const lo = {{ lo|tojson }}, hi = {{ hi|tojson }};
+if (lo) qs("from").value = lo.slice(0,10);
+if (hi) qs("to").value = hi.slice(0,10);
+
+async function loadData(){
+  const f = qs("from").value, t = qs("to").value, field = qs("field").value;
+  const d = await api(`/api/v1/measurements?from_=${f}T00:00:00&to=${t}T23:59:59`);
+  LAST = d.rows; qs("cnt").textContent = d.count;
+  const obs = d.rows.filter(r=>r.is_observed);
+  if (CHART_OBJ) CHART_OBJ.destroy();
+  CHART_OBJ = lineChart(qs("chart"),
+    obs.map(r=>r.ts.slice(0,16).replace('T',' ')),
+    [{label:qs("field").selectedOptions[0].text, data:obs.map(r=>r[field]),
+      borderColor:CHART.actual, backgroundColor:CHART.actual, pointRadius:0, tension:.2}]);
+  const tb = qs("tbl").querySelector("tbody"); tb.innerHTML="";
+  d.rows.slice(0,500).forEach(r=>{
+    tb.insertAdjacentHTML("beforeend",
+      `<tr><td>${r.ts.slice(0,16).replace('T',' ')}</td><td>${fmt(r.p_thuc_phat_mw)}</td>
+       <td>${fmt(r.ghi,0)}</td><td>${fmt(r.air_temp,1)}</td><td>${fmt(r.cloud_opacity,0)}</td>
+       <td>${r.is_observed?'✔':'—'}</td></tr>`);
+  });
+}
+function exportCsv(){
+  if(!LAST.length) return;
+  const head=["ts","p_thuc_phat_mw","ghi","air_temp","cloud_opacity","is_observed"];
+  const csv=[head.join(",")].concat(LAST.map(r=>head.map(k=>r[k]).join(","))).join("\n");
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob([csv],{type:"text/csv"}));
+  a.download="du_lieu.csv"; a.click();
+}
+loadData();
+</script>
+{% endblock %}

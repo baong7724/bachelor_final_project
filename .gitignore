@@ -1,0 +1,25 @@
+# Repo con riêng (đã có remote khác) — mount qua docker-compose ../../solarpower, ../../SolarPower
+/SolarPower/
+/solarpower/
+
+# Môi trường / build
+.venv/
+node_modules/
+.next/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.tsbuildinfo
+platform/tms-simulator/simulator
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Data lớn / công cụ local
+webapp/data/
+.playwright-mcp/
+.claude/settings.local.json

@@ -1,0 +1,44 @@
+{% extends "base.html" %}
+{% block heading %}Nhập dữ liệu{% endblock %}
+{% block content %}
+<div class="card">
+  <h3>Nhập từ Excel / CSV</h3>
+  <div class="drop" id="drop">Kéo-thả file .xlsx/.csv vào đây hoặc bấm để chọn
+    <input type="file" id="file" accept=".xlsx,.xls,.csv" hidden></div>
+  <p class="muted" id="msg"></p>
+</div>
+<div class="card">
+  <h3>Nhập theo luồng API</h3>
+  <p class="muted">Gửi <code>POST /api/v1/ingest/api</code> với <code>{provider, records:[…]}</code>.
+     Mỗi record gồm year, month, day, hour, minute, p_thuc_phat_mw và các cột khí tượng.</p>
+</div>
+<div class="card">
+  <h3>Lịch sử công việc nhập</h3>
+  <table><thead><tr><th>Thời điểm</th><th>Nguồn</th><th>Trạng thái</th><th>OK</th><th>Bị loại</th><th>Phiên bản dữ liệu</th></tr></thead>
+  <tbody>
+    {% for j in jobs %}<tr><td>{{ j.created_at }}</td><td>{{ j.source }}</td>
+      <td><span class="badge {{ 'ok' if j.status=='completed' else 'bad' }}">{{ j.status }}</span></td>
+      <td>{{ j.rows_ok }}</td><td>{{ j.rows_rejected }}</td><td>{{ j.report.dataset_version }}</td></tr>
+    {% else %}<tr><td colspan="6" class="muted">Chưa có.</td></tr>{% endfor %}
+  </tbody></table>
+</div>
+{% endblock %}
+{% block script %}
+<script>
+const drop=qs("drop"), file=qs("file");
+drop.onclick=()=>file.click();
+drop.ondragover=e=>{e.preventDefault();drop.classList.add("hover");};
+drop.ondragleave=()=>drop.classList.remove("hover");
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove("hover");if(e.dataTransfer.files[0])upload(e.dataTransfer.files[0]);};
+file.onchange=()=>{if(file.files[0])upload(file.files[0]);};
+async function upload(f){
+  qs("msg").textContent="Đang nhập…";
+  const fd=new FormData(); fd.append("file",f);
+  try{
+    const r=await api("/api/v1/ingest/excel",{method:"POST",body:fd});
+    qs("msg").textContent=`Xong: ${r.rows_ok} bản ghi OK, ${r.rows_rejected} bị loại · phiên bản ${r.dataset_version}`;
+    setTimeout(()=>location.reload(),1200);
+  }catch(e){ qs("msg").textContent="Lỗi: "+e.message; }
+}
+</script>
+{% endblock %}

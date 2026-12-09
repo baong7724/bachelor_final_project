@@ -1,0 +1,167 @@
+services:
+  postgres:
+    image: timescale/timescaledb:2.15.3-pg16
+    environment:
+      POSTGRES_USER: ${TMS_PG_USER:-tms}
+      POSTGRES_PASSWORD: ${TMS_PG_PASSWORD:-tms}
+      POSTGRES_DB: ${TMS_PG_DB:-tms}
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL","pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"], interval: 5s, retries: 10 }
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+  nats:
+    image: nats:2.10-alpine
+    command: ["-c","/etc/nats/nats.conf","-js"]
+    ports: ["4222:4222","8222:8222"]
+    volumes: ["/home/baonguyen-ctr/Documents/datn/platform/tms-deploy/infra/nats/nats.conf:/etc/nats/nats.conf:ro", natsdata:/data]
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    healthcheck: { test: ["CMD","redis-cli","ping"], interval: 5s, retries: 10 }
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+  ingestion:
+    image: tms/ingestion:latest
+    build: { context: .., dockerfile: tms-ingestion/Dockerfile }
+    environment:
+      TMS_PG_DSN: postgresql://${TMS_PG_USER:-tms}:${TMS_PG_PASSWORD:-tms}@postgres:5432/${TMS_PG_DB:-tms}
+      TMS_NATS_URL: nats://nats:4222
+      TMS_JWT_SECRET: ${TMS_JWT_SECRET:-change-me-32-chars-min}
+      TMS_PMAX_MW: ${TMS_PMAX_MW:-0}
+      PORT: "8081"
+    ports: [{ target: 8081, published: 8081, mode: host }]  # host mode: routing mesh (ingress) ignores IPv6, so http://localhost (::1) hung
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+  inference:
+    image: tms/inference:latest
+    build: { context: .., dockerfile: tms-inference/Dockerfile }
+    environment:
+      TMS_PG_DSN: postgresql://${TMS_PG_USER:-tms}:${TMS_PG_PASSWORD:-tms}@postgres:5432/${TMS_PG_DB:-tms}
+      TMS_NATS_URL: nats://nats:4222
+      TMS_MODELS_DIR: /models
+      TMS_REGISTRY_DIR: /registry           # challengers written by training jobs
+      TMS_SITE_TIMEZONE: ${TMS_SITE_TIMEZONE:-Asia/Ho_Chi_Minh}
+      TMS_SITE_LAT: ${TMS_SITE_LAT:-11.8652}
+      TMS_SITE_LON: ${TMS_SITE_LON:-107.0174}
+      TMS_PV_TILT: ${TMS_PV_TILT:-10}
+      TMS_PV_AZIMUTH: ${TMS_PV_AZIMUTH:-0}
+      TMS_MAPE_INTRADAY: ${TMS_MAPE_INTRADAY:-11.5}
+      TMS_MAPE_AHEAD: ${TMS_MAPE_AHEAD:-15}
+      TMS_CODE_COMMIT: ${TMS_CODE_COMMIT:-unknown}
+      TMS_PROMOTE_MARGIN: ${TMS_PROMOTE_MARGIN:-0.1}
+      TMS_WEATHER_PROVIDER: ${TMS_WEATHER_PROVIDER:-openmeteo}  # demo = Open-Meteo archive shifted by TMS_DEMO_SHIFT_DAYS
+      TMS_DEMO_SHIFT_DAYS: ${TMS_DEMO_SHIFT_DAYS:-0}
+    ports: [{ target: 8100, published: 8100, mode: host }]  # host mode: routing mesh (ingress) ignores IPv6, so http://localhost (::1) hung
+    volumes: ["/home/baonguyen-ctr/Documents/datn/solarpower:/app/solarpower:ro", "/home/baonguyen-ctr/Documents/datn/solarpower/models:/models:ro", "modelregistry:/registry"]
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+  forecast:
+    image: tms/forecast:latest
+    build: { context: .., dockerfile: tms-forecast/Dockerfile }
+    environment:
+      TMS_PG_DSN: postgresql://${TMS_PG_USER:-tms}:${TMS_PG_PASSWORD:-tms}@postgres:5432/${TMS_PG_DB:-tms}
+      TMS_NATS_URL: nats://nats:4222
+      TMS_INFERENCE_URL: http://inference:8100
+      TMS_SCHEDULER: ${TMS_SCHEDULER:-on}   # lịch cấu hình trong bảng forecast_schedules (UI Mô hình)
+      TMS_MAX_DATA_AGE: ${TMS_MAX_DATA_AGE:-1h}  # mô hình cần lịch sử đo chuyển sang dự phòng khi số liệu trễ hơn
+      TMS_WEATHER_SOURCE: forecast:${TMS_WEATHER_PROVIDER:-openmeteo}
+      TMS_MAX_SHADOW: ${TMS_MAX_SHADOW:-3}
+      TMS_JWT_SECRET: ${TMS_JWT_SECRET:-change-me-32-chars-min}
+      PORT: "8082"
+    ports: [{ target: 8082, published: 8082, mode: host }]  # host mode: routing mesh (ingress) ignores IPv6, so http://localhost (::1) hung
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+  reporting:
+    image: tms/reporting:latest
+    build: { context: .., dockerfile: tms-reporting/Dockerfile }
+    environment:
+      TMS_PG_DSN: postgresql://${TMS_PG_USER:-tms}:${TMS_PG_PASSWORD:-tms}@postgres:5432/${TMS_PG_DB:-tms}
+      TMS_PMAX_MW: ${TMS_PMAX_MW:-40}
+      TMS_MAPE_INTRADAY: ${TMS_MAPE_INTRADAY:-11.5}
+      TMS_MAPE_AHEAD: ${TMS_MAPE_AHEAD:-15}
+      PORT: "8083"
+    ports: [{ target: 8083, published: 8083, mode: host }]  # host mode: routing mesh (ingress) ignores IPv6, so http://localhost (::1) hung
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+  simulator:
+    image: tms/simulator:latest
+    build: { context: .., dockerfile: tms-simulator/Dockerfile }
+    environment:
+      TMS_SIM_DATA_DIR: /data
+      TMS_INGESTION_URL: http://ingestion:8081
+      TMS_SIM_FLAG_DIR: /flags
+      TMS_FEED_API_KEY: ${TMS_FEED_API_KEY:-}      # empty = feeder idle; create with `make api-key NAME=demo-feeder`
+      TMS_FEED_HISTORY_DAYS: ${TMS_FEED_HISTORY_DAYS:-365}  # days onboarded when the platform has nothing from the feeder
+      TMS_PMAX_MW: ${TMS_PMAX_MW:-40}
+      TMS_SITE_LAT: ${TMS_SITE_LAT:-11.8652}
+      TMS_SITE_LON: ${TMS_SITE_LON:-107.0174}
+      TMS_PV_TILT: ${TMS_PV_TILT:-10}
+      TMS_PV_AZIMUTH: ${TMS_PV_AZIMUTH:-0}
+      PORT: "8090"
+    ports: [{ target: 8090, published: 8090, mode: host }]
+    volumes: ["/home/baonguyen-ctr/Documents/datn/solarpower/data:/data:ro", "/home/baonguyen-ctr/Documents/datn/SolarPower/dataset/power_with_weather:/flags:ro"]
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+  gateway:
+    image: tms/gateway:latest
+    build: { context: .., dockerfile: tms-gateway/Dockerfile }
+    environment:
+      TMS_PG_DSN: postgresql://${TMS_PG_USER:-tms}:${TMS_PG_PASSWORD:-tms}@postgres:5432/${TMS_PG_DB:-tms}
+      TMS_NATS_URL: nats://nats:4222
+      TMS_JWT_SECRET: ${TMS_JWT_SECRET:-change-me-32-chars-min}
+      TMS_INGESTION_URL: http://ingestion:8081
+      TMS_FORECAST_URL: http://forecast:8082
+      TMS_REPORTING_URL: http://reporting:8083
+      TMS_SIMULATOR_URL: http://simulator:8090
+      TMS_INFERENCE_URL: http://inference:8100
+      TMS_PMAX_MW: ${TMS_PMAX_MW:-40}
+      TMS_SITE_NAME: ${TMS_SITE_NAME:-Nền tảng dự báo điện mặt trời}
+      TMS_SITE_TIMEZONE: ${TMS_SITE_TIMEZONE:-Asia/Ho_Chi_Minh}
+      TMS_RESOLUTION_MIN: ${TMS_RESOLUTION_MIN:-30}
+      TMS_CORS_ORIGIN: ${TMS_CORS_ORIGIN:-*}
+      PORT: "8080"
+    ports: [{ target: 8080, published: 8080, mode: host }]  # host mode: routing mesh (ingress) ignores IPv6, so http://localhost (::1) hung
+    deploy:
+      replicas: 1
+      restart_policy:
+        condition: any
+        delay: 5s
+  web:
+    image: tms/web:latest
+    build: { context: ../tms-web, dockerfile: Dockerfile }
+    environment:
+      NEXT_PUBLIC_API_BASE_URL: http://localhost:8080
+    ports: [{ target: 3000, published: 3000, mode: host }]  # host mode: routing mesh (ingress) ignores IPv6, so http://localhost (::1) hung
+    deploy:
+      replicas: ${TMS_WEB_REPLICAS:-1}
+      restart_policy:
+        condition: any
+        delay: 5s
+volumes: { pgdata: {}, natsdata: {}, miniodata: {}, modelregistry: {} }

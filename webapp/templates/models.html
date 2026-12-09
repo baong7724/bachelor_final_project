@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block heading %}Mô hình &amp; Phiên bản{% endblock %}
+{% block content %}
+<div class="card">
+  <h3>Quản lý phiên bản model (champion / challenger)</h3>
+  <table><thead><tr><th>Phiên bản</th><th>Loại</th><th>Horizon</th><th>Thuật toán</th>
+    <th>MAPE</th><th>Đạt ngưỡng</th><th>Trạng thái</th><th>Phiên bản dữ liệu</th><th></th></tr></thead>
+  <tbody>
+    {% for m in models %}<tr>
+      <td>{{ m.version }}</td><td>{{ m.forecast_type }}</td><td>{{ m.horizon_steps }}</td>
+      <td>{{ m.algo }}</td><td>{{ m.metrics.mape if m.metrics.mape is defined else '–' }}</td>
+      <td>{{ '✔' if m.threshold_pass else '—' }}</td>
+      <td><span class="badge {{ 'champ' if m.stage=='champion' else '' }}">{{ m.stage }}</span></td>
+      <td>{{ m.dataset_version }}</td>
+      <td>{% if m.stage!='champion' %}<button class="ghost" onclick="promote('{{ m.version }}')">Đưa lên champion</button>{% endif %}</td>
+    </tr>
+    {% else %}<tr><td colspan="9" class="muted">Chưa có model. Chạy <code>python -m webapp.seed</code>.</td></tr>{% endfor %}
+  </tbody></table>
+</div>
+<div class="card">
+  <h3>Quản lý phiên bản dữ liệu</h3>
+  <table><thead><tr><th>Phiên bản</th><th>Nguồn</th><th>Số hàng</th><th>Từ</th><th>Đến</th><th>Checksum</th><th>Tạo lúc</th></tr></thead>
+  <tbody>
+    {% for d in datasets %}<tr><td>{{ d.version }}</td><td>{{ d.source }}</td><td>{{ d.row_count }}</td>
+      <td>{{ d.row_from }}</td><td>{{ d.row_to }}</td><td>{{ d.checksum }}</td><td>{{ d.created_at }}</td></tr>
+    {% else %}<tr><td colspan="7" class="muted">Chưa có.</td></tr>{% endfor %}
+  </tbody></table>
+</div>
+{% endblock %}
+{% block script %}
+<script>
+async function promote(v){
+  if(!confirm(`Đưa ${v} lên champion?`)) return;
+  try{ await api(`/api/v1/models/${v}/promote`,{method:"POST"}); location.reload(); }
+  catch(e){ alert("Lỗi: "+e.message); }
+}
+</script>
+{% endblock %}

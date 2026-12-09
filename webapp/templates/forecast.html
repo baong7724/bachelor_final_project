@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block heading %}Dự báo{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="controls">
+    <div class="field"><label>Loại dự báo</label>
+      <select id="type">
+        {% for k,v in types.items() %}<option value="{{k}}">{{v.label}}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="field"><label>Thời điểm phát hành (origin)</label>
+      <input type="datetime-local" id="origin"></div>
+    <button onclick="runForecast()">Chạy dự báo</button>
+  </div>
+  <p class="muted" id="msg"></p>
+</div>
+<div class="card"><h3>Đường dự báo theo horizon</h3>
+  <div class="chart-wrap"><canvas id="chart"></canvas></div>
+</div>
+<div class="card"><h3>Chi tiết</h3>
+  <div style="max-height:300px;overflow:auto"><table id="tbl"><thead>
+    <tr><th>Bước</th><th>Thời điểm hiệu lực</th><th>P dự báo (MW)</th></tr>
+  </thead><tbody></tbody></table></div>
+</div>
+{% endblock %}
+{% block script %}
+<script>
+let CHART_OBJ;
+const hi = {{ hi|tojson }};
+if (hi){ // đặt origin lùi đủ để còn dữ liệu khí tượng tương lai (oracle)
+  const d=new Date(hi); d.setDate(d.getDate()-2);
+  qs("origin").value = d.toISOString().slice(0,16);
+}
+async function runForecast(){
+  qs("msg").textContent="Đang chạy…";
+  try{
+    const r = await api("/api/v1/forecasts",{method:"POST",
+      headers:{"Content-Type":"application/json"},
+      body:JSON.stringify({type:qs("type").value, origin_ts:qs("origin").value+":00"})});
+    qs("msg").textContent=`Model ${r.model_version} · ${r.rows.length} bước · nguồn KT: ${r.weather_source}`;
+    if(CHART_OBJ) CHART_OBJ.destroy();
+    CHART_OBJ = lineChart(qs("chart"),
+      r.rows.map(x=>x.valid_ts.slice(5,16).replace('T',' ')),
+      [{label:"P dự báo (MW)", data:r.rows.map(x=>x.p_pred_mw),
+        borderColor:CHART.pred, backgroundColor:CHART.pred, pointRadius:0, tension:.25, fill:false}],
+      "MW");
+    const tb=qs("tbl").querySelector("tbody"); tb.innerHTML="";
+    r.rows.forEach(x=>tb.insertAdjacentHTML("beforeend",
+      `<tr><td>${x.horizon_step}</td><td>${x.valid_ts.slice(0,16).replace('T',' ')}</td><td>${fmt(x.p_pred_mw)}</td></tr>`));
+  }catch(e){ qs("msg").textContent="Lỗi: "+e.message; }
+}
+</script>
+{% endblock %}

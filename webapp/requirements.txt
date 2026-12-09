@@ -1,0 +1,13 @@
+# Webapp (giai đoạn giao tính năng lõi). Cài trong cùng venv với deps ML.
+fastapi>=0.115
+uvicorn[standard]>=0.30
+jinja2>=3.1
+python-multipart>=0.0.9
+openpyxl>=3.1
+# ML deps (tái dùng từ solarpower/scripts/requirements.txt):
+joblib>=1.5
+numpy>=2.3
+pandas>=2.3
+scikit-learn>=1.8
+# test:
+httpx>=0.27

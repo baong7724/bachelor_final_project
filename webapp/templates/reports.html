@@ -1,0 +1,84 @@
+{% extends "base.html" %}
+{% block heading %}Báo cáo{% endblock %}
+{% block content %}
+<div class="card">
+  <div class="tabs">
+    <button class="on" onclick="tab('status',this)">Hiện trạng</button>
+    <button onclick="tab('target',this)">Dự báo theo chỉ tiêu</button>
+    <button onclick="tab('acc',this)">Độ chính xác (QĐ67)</button>
+  </div>
+  <div class="controls">
+    <div class="field"><label>Từ ngày</label><input type="date" id="from"></div>
+    <div class="field"><label>Đến ngày</label><input type="date" id="to"></div>
+    <div class="field" id="typeWrap"><label>Loại dự báo</label>
+      <select id="type">{% for k,v in types.items() %}<option value="{{k}}">{{v.label}}</option>{% endfor %}</select>
+    </div>
+    <button onclick="run()">Lập báo cáo</button>
+    <button class="ghost" onclick="exportCsv()">Xuất CSV</button>
+  </div>
+</div>
+<div class="card"><div id="out"><p class="muted">Chọn khoảng ngày rồi bấm “Lập báo cáo”.</p></div></div>
+{% endblock %}
+{% block script %}
+<script>
+let MODE="status", ROWS=[];
+const lo={{ lo|tojson }}, hi={{ hi|tojson }};
+if(lo) qs("from").value=lo.slice(0,10);
+if(hi) qs("to").value=hi.slice(0,10);
+function tab(m,btn){ MODE=m;
+  document.querySelectorAll(".tabs button").forEach(b=>b.classList.remove("on"));
+  btn.classList.add("on");
+  qs("typeWrap").style.display = (m==="status")?"none":"flex";
+}
+tab("status", document.querySelector(".tabs button"));
+
+async function run(){
+  const f=qs("from").value, t=qs("to").value, ty=qs("type").value;
+  const range=`from_=${f}T00:00:00&to=${t}T23:59:59`;
+  if(MODE==="status") return renderStatus(await api(`/api/v1/reports/status?${range}`));
+  if(MODE==="target") return renderTarget(await api(`/api/v1/reports/forecast?type=${ty}&${range}`));
+  return renderAcc(await api(`/api/v1/reports/accuracy?type=${ty}&${range}`));
+}
+function renderStatus(d){
+  if(d.empty){ qs("out").innerHTML="<p class='muted'>Không có dữ liệu.</p>"; ROWS=[]; return;}
+  qs("out").innerHTML=`<div class="grid">
+    <div class="card kpi"><div class="val">${fmt(d.san_luong_mwh)}</div><div class="lbl">Sản lượng (MWh)</div></div>
+    <div class="card kpi"><div class="val">${fmt(d.cong_suat_dinh_mw)}</div><div class="lbl">Công suất đỉnh (MW)</div></div>
+    <div class="card kpi"><div class="val">${fmt(d.cong_suat_tb_mw)}</div><div class="lbl">Công suất TB (MW)</div></div>
+    <div class="card kpi"><div class="val">${fmt(d.he_so_cong_suat_pct)}%</div><div class="lbl">Hệ số công suất</div></div>
+   </div>`;
+  ROWS=d.series.map(s=>({thoi_diem:s.ts,p_mw:s.p}));
+}
+function renderTarget(d){
+  if(d.empty){ qs("out").innerHTML="<p class='muted'>Chưa có dự báo trong khoảng này.</p>"; ROWS=[]; return;}
+  let h=`<table><thead><tr><th>Ngày</th><th>SL dự báo (MWh)</th><th>Chỉ tiêu SL</th><th>Đạt SL</th>
+    <th>CS đỉnh (MW)</th><th>Chỉ tiêu CS</th><th>Đạt CS</th></tr></thead><tbody>`;
+  d.days.forEach(r=>{ h+=`<tr><td>${r.ngay}</td><td>${fmt(r.san_luong_du_bao_mwh)}</td>
+    <td>${r.chi_tieu_san_luong_mwh}</td><td>${badge(r.dat_san_luong)}</td>
+    <td>${fmt(r.cong_suat_dinh_mw)}</td><td>${r.chi_tieu_cong_suat_mw}</td><td>${badge(r.dat_cong_suat)}</td></tr>`;});
+  qs("out").innerHTML=h+"</tbody></table>"; ROWS=d.days;
+}
+function renderAcc(d){
+  if(d.empty){ qs("out").innerHTML="<p class='muted'>Không có cặp dự báo/thực tế để đối chiếu.</p>"; ROWS=[]; return;}
+  const cls=d.vuot_qua?"bad":"ok", txt=d.vuot_qua?`Vượt quá ${d.threshold}%`:`Đạt (≤ ${d.threshold}%)`;
+  let h=`<div class="grid"><div class="card kpi"><div class="val">${fmt(d.mape_tb)}%</div>
+      <div class="lbl">MAPE trung bình</div></div>
+    <div class="card kpi"><div class="val"><span class="badge ${cls}">${txt}</span></div>
+      <div class="lbl">Ngưỡng NSMO</div></div>
+    <div class="card kpi"><div class="val">${d.so_chu_ky}</div><div class="lbl">Số chu kỳ</div></div></div>
+    <table><thead><tr><th>Chu kỳ</th><th>CS thực tế</th><th>CS dự báo</th><th>Sai số %</th></tr></thead><tbody>`;
+  d.rows.slice(0,500).forEach(r=>{ h+=`<tr><td>${r.chu_ky.slice(0,16).replace('T',' ')}</td>
+    <td>${fmt(r.cs_thuc_te)}</td><td>${fmt(r.cs_du_bao)}</td><td>${fmt(r.sai_so_pct)}</td></tr>`;});
+  qs("out").innerHTML=h+"</tbody></table>"; ROWS=d.rows;
+}
+const badge=(b)=>`<span class="badge ${b?'ok':'bad'}">${b?'Đạt':'Không'}</span>`;
+function exportCsv(){
+  if(!ROWS.length) return;
+  const head=Object.keys(ROWS[0]);
+  const csv=[head.join(",")].concat(ROWS.map(r=>head.map(k=>r[k]).join(","))).join("\n");
+  const a=document.createElement("a");
+  a.href=URL.createObjectURL(new Blob(["﻿"+csv],{type:"text/csv"}));
+  a.download=`bao_cao_${MODE}.csv`; a.click();
+}
+</script>
+{% endblock %}

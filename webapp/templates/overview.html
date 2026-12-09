@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block heading %}Tổng quan{% endblock %}
+{% block content %}
+<div class="grid">
+  <div class="card kpi"><div class="val">{{ count }}</div><div class="lbl">Số bản ghi đo</div></div>
+  <div class="card kpi"><div class="val">{{ types|length }}</div><div class="lbl">Loại dự báo</div></div>
+  <div class="card kpi"><div class="val">{{ models|selectattr('stage','equalto','champion')|list|length }}</div><div class="lbl">Model champion</div></div>
+  <div class="card kpi"><div class="val">{{ pmax }} MW</div><div class="lbl">Công suất định mức</div></div>
+</div>
+<div class="card">
+  <h3>Phạm vi dữ liệu</h3>
+  <p class="muted">Từ <b>{{ lo or '–' }}</b> đến <b>{{ hi or '–' }}</b></p>
+</div>
+<div class="card">
+  <h3>Công suất thực tế 7 ngày gần nhất</h3>
+  <div class="chart-wrap"><canvas id="chart"></canvas></div>
+</div>
+{% endblock %}
+{% block script %}
+<script>
+(async () => {
+  const hi = {{ hi|tojson }};
+  if (!hi) return;
+  const to = new Date(hi);
+  const from = new Date(to.getTime() - 7*24*3600*1000);
+  const d = await api(`/api/v1/measurements?from_=${from.toISOString()}&to=${to.toISOString()}`);
+  const rows = d.rows.filter(r => r.is_observed);
+  lineChart(qs("chart"),
+    rows.map(r => r.ts.slice(5,16).replace('T',' ')),
+    [{ label:"P thực tế (MW)", data: rows.map(r=>r.p_thuc_phat_mw),
+       borderColor:CHART.actual, backgroundColor:CHART.actual, pointRadius:0, tension:.25 }],
+    "MW");
+})();
+</script>
+{% endblock %}

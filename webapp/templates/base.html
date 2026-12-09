@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}Dự báo điện mặt trời Thác Mơ{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">☀️ Thác Mơ<span>Dự báo ĐMT</span></div>
+    <nav>
+      <a href="/" class="{{ 'on' if active=='overview' }}">Tổng quan</a>
+      <a href="/data" class="{{ 'on' if active=='data' }}">Dữ liệu</a>
+      <a href="/forecast" class="{{ 'on' if active=='forecast' }}">Dự báo</a>
+      <a href="/reports" class="{{ 'on' if active=='reports' }}">Báo cáo</a>
+      <a href="/ingest" class="{{ 'on' if active=='ingest' }}">Nhập dữ liệu</a>
+      <a href="/models" class="{{ 'on' if active=='models' }}">Mô hình &amp; Phiên bản</a>
+    </nav>
+    <div class="foot">Pđm = {{ pmax }} MW</div>
+  </aside>
+  <main class="content">
+    <header class="topbar"><h1>{% block heading %}{% endblock %}</h1></header>
+    <div class="page">{% block content %}{% endblock %}</div>
+  </main>
+</div>
+<script src="/static/app.js"></script>
+{% block script %}{% endblock %}
+</body>
+</html>
