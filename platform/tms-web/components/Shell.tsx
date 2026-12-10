@@ -53,6 +53,25 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const [mobileOpen, setMobileOpen] = useState(false);
   useEffect(() => { setMobileOpen(false); }, [path]);
 
+  // The plant's own page: no platform navigation, only who is sending and the theme switch.
+  if (path.startsWith("/nha-may")) return (
+    <div className="min-h-screen">
+      <header className="sticky top-0 z-20 border-b border-border bg-surface/80 backdrop-blur-md">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4 md:px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-brand text-brand-fg"><SunMedium className="h-4 w-4" /></span>
+            <div className="min-w-0 leading-tight">
+              <div className="truncate text-sm font-semibold">Gửi số liệu vận hành</div>
+              <div className="truncate text-xs text-fg-muted">{site.name}</div>
+            </div>
+          </div>
+          <ThemeToggle />
+        </div>
+      </header>
+      <main className="mx-auto max-w-6xl p-4 md:p-6">{children}</main>
+    </div>
+  );
+
   return (
     <div className="flex min-h-screen">
       {/* Desktop sidebar */}

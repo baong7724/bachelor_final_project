@@ -276,6 +276,9 @@ func HalfHourly(times []string, vals map[string][]*float64, from, to time.Time) 
 			ok := true
 			for i, n := range wxVars {
 				v, good := at(n, c)
+				if !good && n == "total_column_integrated_water_vapour" {
+					v, good = math.NaN(), true // optional: Open-Meteo has no vintage before ~09/2024
+				}
 				x[i], ok = v, ok && good
 			}
 			if !ok {

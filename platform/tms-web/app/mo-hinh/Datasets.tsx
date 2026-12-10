@@ -75,8 +75,11 @@ function Builder({ type, span, rows, template }: {
 }) {
   const router = useRouter();
   const create = useCreateDataset();
-  const [range, setRange] = React.useState<DayRange>(() =>
-    template.from && template.to ? { from: template.from, to: template.to } : preset("365", span));
+  const [range, setRange] = React.useState<DayRange>(() => {
+    const from = template.from && template.from > span.from ? template.from : span.from;
+    const to = template.to && template.to < span.to ? template.to : span.to;
+    return template.from && template.to && from <= to ? { from, to } : preset("365", span);
+  });
   const [excluded, setExcluded] = React.useState<Set<string>>(() => new Set(fromSpans(template.exclude ?? [])));
   const [mode, setMode] = React.useState<"range" | "exclude">("range");
   const [name, setName] = React.useState(template.name ?? "");
@@ -115,8 +118,8 @@ function Builder({ type, span, rows, template }: {
       <CardBody className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_19rem]">
         <div className="min-w-0 space-y-4">
           <div className="flex flex-wrap items-end gap-3">
-            <Field label="Từ ngày"><DatePicker value={range.from} highlight={range} onChange={(v) => v && setRange(setRangeEnd(range, "from", v))} /></Field>
-            <Field label="Đến ngày"><DatePicker value={range.to} highlight={range} onChange={(v) => v && setRange(setRangeEnd(range, "to", v))} /></Field>
+            <Field label="Từ ngày"><DatePicker value={range.from} highlight={range} min={span.from} max={span.to} onChange={(v) => v && setRange(setRangeEnd(range, "from", v))} /></Field>
+            <Field label="Đến ngày"><DatePicker value={range.to} highlight={range} min={span.from} max={span.to} onChange={(v) => v && setRange(setRangeEnd(range, "to", v))} /></Field>
             <div role="group" aria-label="Khoảng nhanh" className="flex h-10 flex-wrap items-center gap-1">
               {PRESETS.map((p) => {
                 const v = preset(p.key, span);
@@ -127,8 +130,8 @@ function Builder({ type, span, rows, template }: {
             </div>
           </div>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div role="radiogroup" aria-label="Kéo trên lịch để" className="inline-flex rounded-lg border border-border p-0.5 text-xs">
-              {([["range", "Kéo để chọn khoảng"], ["exclude", "Kéo để loại / bỏ loại ngày"]] as const).map(([v, label]) =>
+            <div role="radiogroup" aria-label="Thao tác trên lịch" className="inline-flex rounded-lg border border-border p-0.5 text-xs">
+              {([["range", "Chọn khoảng"], ["exclude", "Loại / bỏ loại ngày"]] as const).map(([v, label]) =>
                 <button key={v} type="button" role="radio" aria-checked={mode === v} onClick={() => setMode(v)}
                   className={cn("rounded-md px-3 py-1.5 font-medium", mode === v ? "bg-surface-2 text-fg" : "text-fg-muted hover:text-fg")}>{label}</button>)}
             </div>
@@ -204,30 +207,59 @@ function DataCalendar({ span, rows, range, excluded, mode, onRange, onExclude }:
     return out;
   }, [span]);
   const [drag, setDrag] = React.useState<{ anchor: string; at: string } | null>(null);
+  // Range mode also works by clicks: the first click fixes one end, the second closes the range.
+  const [start, setStart] = React.useState<string | null>(null);
+  const [hover, setHover] = React.useState<string | null>(null);
+  const [prevMode, setPrevMode] = React.useState(mode);
+  if (prevMode !== mode) { setPrevMode(mode); setStart(null); } // switching tools drops a half-made range
+  const pending = mode === "range" ? start : null;
   const scroller = React.useRef<HTMLDivElement>(null);
   React.useEffect(() => { scroller.current?.scrollTo({ top: scroller.current.scrollHeight }); }, []);
 
-  const live = drag ? { from: drag.anchor < drag.at ? drag.anchor : drag.at, to: drag.anchor < drag.at ? drag.at : drag.anchor } : null;
-  const shown = live && mode === "range" ? live : range;
+  const live = drag ? order(drag.anchor, drag.at) : null;
+  const dragged = !!drag && drag.anchor !== drag.at;
+  const shown = mode !== "range" ? range
+    : dragged ? live! : pending ? order(pending, drag?.at ?? hover ?? pending) : live ?? range;
   const dayAt = (t: EventTarget | null) => (t instanceof HTMLElement ? t.closest<HTMLElement>("[data-day]")?.dataset.day : undefined);
 
   React.useEffect(() => {
     if (!drag) return;
     const end = () => {
-      const r = { from: drag.anchor < drag.at ? drag.anchor : drag.at, to: drag.anchor < drag.at ? drag.at : drag.anchor };
-      if (mode === "range") onRange(r); else onExclude(r, !excluded.has(drag.anchor));
+      const r = order(drag.anchor, drag.at);
+      if (mode === "exclude") onExclude(r, !excluded.has(drag.anchor));
+      else if (drag.anchor !== drag.at) { onRange(r); setStart(null); }
+      else if (pending) { onRange(order(pending, drag.at)); setStart(null); }
+      else setStart(drag.at);
       setDrag(null);
     };
     window.addEventListener("pointerup", end);
     return () => window.removeEventListener("pointerup", end);
-  }, [drag, mode, excluded, onRange, onExclude]);
+  }, [drag, mode, excluded, pending, onRange, onExclude]);
+
+  React.useEffect(() => {
+    if (!pending) return;
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setStart(null); };
+    window.addEventListener("keydown", esc);
+    return () => window.removeEventListener("keydown", esc);
+  }, [pending]);
 
   return (
+    <div className="space-y-2">
+    <p className="text-xs text-fg-muted" aria-live="polite">
+      {mode === "exclude" ? "Bấm một ngày để loại hoặc bỏ loại, kéo để áp cho cả đoạn."
+        : pending ? <>Ngày đầu: <b className="font-semibold text-fg tabular-nums">{fmtDate(pending)}</b>. Bấm ngày cuối để chốt khoảng, Esc để huỷ.</>
+          : "Bấm ngày đầu rồi bấm ngày cuối, hoặc kéo qua các ngày."}
+    </p>
     <div ref={scroller} className="max-h-[26rem] overflow-auto rounded-lg border border-border bg-surface p-3"
       aria-label="Lịch dữ liệu: mỗi hàng một tháng, mỗi ô một ngày. Dùng ô Từ ngày / Đến ngày nếu không dùng chuột.">
       <div className="inline-grid select-none gap-y-[3px] [touch-action:none]" style={{ gridTemplateColumns: "4.5rem repeat(31, 1rem)", columnGap: 3 }}
         onPointerDown={(e) => { const d = dayAt(e.target); if (d) { e.preventDefault(); setDrag({ anchor: d, at: d }); } }}
-        onPointerMove={(e) => { if (!drag) return; const d = dayAt(document.elementFromPoint(e.clientX, e.clientY)); if (d && d !== drag.at) setDrag({ ...drag, at: d }); }}>
+        onPointerMove={(e) => {
+          const d = dayAt(document.elementFromPoint(e.clientX, e.clientY));
+          if (!drag) { if (pending && d) setHover(d); return; }
+          if (d && d !== drag.at) setDrag({ ...drag, at: d });
+        }}
+        onPointerLeave={() => setHover(null)}>
         <span />
         {Array.from({ length: 31 }, (_, i) => <span key={i} className="text-center text-[10px] tabular-nums text-fg-subtle">{(i + 1) % 5 === 0 || i === 0 ? i + 1 : ""}</span>)}
         {months.map((m) => {
@@ -248,15 +280,18 @@ function DataCalendar({ span, rows, range, excluded, mode, onRange, onExclude }:
                   !has && "border border-dashed border-border-strong",
                   exc && !unexc && "cal-excluded",
                   out && "opacity-25",
-                  (day === shown.from || day === shown.to) && "ring-2 ring-brand-strong ring-offset-1 ring-offset-surface")}
+                  (day === shown.from || day === shown.to || day === pending) && "ring-2 ring-brand-strong ring-offset-1 ring-offset-surface")}
                 style={has && !(exc && !unexc) ? cellStyle(s!.energy_mwh, max) : undefined} />;
             })}
           </React.Fragment>;
         })}
       </div>
     </div>
+    </div>
   );
 }
+
+const order = (a: string, b: string): DayRange => (a < b ? { from: a, to: b } : { from: b, to: a });
 
 // ── Versions ─────────────────────────────────────────────────────────────────
 

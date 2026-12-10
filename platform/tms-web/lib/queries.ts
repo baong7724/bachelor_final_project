@@ -163,7 +163,9 @@ export type FeederState = {
   configured: boolean; client: string; paused: boolean; mode: "realtime" | "batch"; pushes: number;
   last_error: string; last_ts?: string; last_push_at?: string; start: string; library_rows: number; weather: string;
   library: string; plant_rows: number; plant_from?: string; plant_to?: string; sent: Record<string, number>; resending?: string;
+  pmax_mw: number; manual: Record<string, string>; // period (RFC3339) → when the operator sent it by form
 };
+export type FeederReceipt = { rows_ok: number; rows_rejected: number; job_id?: string; report: { index: number; field: string; reason: string }[] | null };
 
 /** What the user receives; the model behind it is the system's business. */
 export const PRODUCTS = [
@@ -483,11 +485,24 @@ export function useFeeder() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["feeder"], queryFn: () => apiGet<FeederState>("/api/v1/simulator"), refetchInterval: 30_000, retry: false });
   const control = useMutation({
-    mutationFn: (body: { action: "pause" | "resume" | "mode" | "correct" | "resend"; mode?: string; ts?: string; p?: number; from?: string; to?: string }) => apiPost<FeederState>("/api/v1/simulator", body),
+    mutationFn: (body: { action: "pause" | "resume" | "mode" | "resend"; mode?: string; from?: string; to?: string }) => apiPost<FeederState>("/api/v1/simulator", body),
     onSuccess: (data) => { qc.setQueryData(["feeder"], data); qc.invalidateQueries({ queryKey: ["sources"] }); },
   });
   return { ...q, control };
 }
+
+/** The plant's form → feeder → public ingest API. Accepted periods are never auto-sent again. */
+export function useFeederSubmit() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (rows: Record<string, string | number>[]) => apiPost<FeederReceipt>("/api/v1/simulator", { action: "submit", rows }),
+    onSuccess: () => ["feeder", "measurements", "sources", "bounds"].forEach((k) => qc.invalidateQueries({ queryKey: [k] })),
+  });
+}
+
+/** What the automatic system would send for a period (plant output + Open-Meteo weather). */
+export const feederDraft = (ts: string) =>
+  apiPost<{ row: Record<string, number | string>; source: string }>("/api/v1/simulator", { action: "draft", ts });
 
 export type IngestField = { name: string; unit: string; required: boolean; min: number | null; max: number | null; desc: string };
 

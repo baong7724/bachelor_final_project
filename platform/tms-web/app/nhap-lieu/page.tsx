@@ -4,12 +4,12 @@ import { useState } from "react";
 import { usePersisted } from "@/hooks/usePersisted";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
-import { Upload, FileSpreadsheet, Cloud, ListChecks, Download, Satellite, Pause, Play } from "lucide-react";
+import Link from "next/link";
+import { Upload, FileSpreadsheet, Cloud, ListChecks, Download, Satellite, Pause, Play, ClipboardPen } from "lucide-react";
 import { useIngestExcel, useIngestContract, useSourcesStatus, useFeeder } from "@/lib/queries";
 import { apiBase } from "@/lib/api";
-import { PageTitle, Card, CardBody, CardHeader, Button, Badge, Alert, Skeleton, Th, Td, Input, Field } from "@/lib/ui";
-import { nf, nf2, fmtDateTime, fmtRelative } from "@/lib/utils";
-import { DatePicker } from "@/components/DatePicker";
+import { PageTitle, Card, CardBody, CardHeader, Button, Badge, Alert, Skeleton, Th, Td } from "@/lib/ui";
+import { nf, fmtDateTime, fmtRelative } from "@/lib/utils";
 import { DateRangePicker } from "@/components/DataTable";
 
 type JobResult = { job_id?: string; rows_ok?: number; rows_rejected?: number; dataset_version?: string; late_days?: string[] };
@@ -169,8 +169,6 @@ function Contract() {
 function Feeder() {
   const f = useFeeder();
   const s = f.data;
-  const [ts, setTs] = useState("");
-  const [p, setP] = useState("");
   const [re, setRe] = useState({ from: "", to: "" });
   const send = (body: Parameters<typeof f.control.mutate>[0], ok: string) =>
     f.control.mutate(body, { onSuccess: () => toast.success(ok), onError: (e) => toast.error(e instanceof Error ? e.message : String(e)) });
@@ -186,7 +184,7 @@ function Feeder() {
             <dd>{s.plant_from && s.plant_to ? `${fmtDateTime(s.plant_from).slice(0, 10)} – ${fmtDateTime(s.plant_to).slice(0, 10)} (${nf.format(s.plant_rows)} kỳ)` : "không có tệp số đo, mọi kỳ là tổng hợp"}</dd>
             <dt className="text-fg-muted">Tổng hợp sau đó</dt><dd>{nf.format(s.library_rows)} kỳ tương tự: {s.library}</dd>
             <dt className="text-fg-muted">Đã gửi từ khi khởi động</dt>
-            <dd>{s.pushes} lô · {nf.format(s.sent?.real ?? 0)} kỳ số đo thật, {nf.format(s.sent?.synthetic ?? 0)} kỳ tổng hợp{s.sent?.correction ? `, ${s.sent.correction} kỳ sửa tay` : ""}</dd>
+            <dd>{s.pushes} lô · {nf.format(s.sent?.real ?? 0)} kỳ số đo thật, {nf.format(s.sent?.synthetic ?? 0)} kỳ tổng hợp{s.sent?.manual ? `, ${s.sent.manual} kỳ nhập tay qua cổng nhà máy` : ""}</dd>
             <dt className="text-fg-muted">Tiến độ</dt>
             <dd>Lịch sử từ {fmtDateTime(s.start).slice(0, 10)}{s.last_ts ? `, đã gửi đến kỳ ${fmtDateTime(s.last_ts).slice(0, 16)}` : ""}{s.resending ? ` · đang gửi lại ngày ${s.resending}` : ""}</dd>
           </dl>
@@ -200,15 +198,10 @@ function Feeder() {
               onClick={() => send({ action: "mode", mode: s.mode === "batch" ? "realtime" : "batch" }, s.mode === "batch" ? "Chuyển sang gửi mỗi 30 phút" : "Chuyển sang gửi cả ngày lúc 06:00")}>
               {s.mode === "batch" ? "Chuyển sang gửi mỗi 30 phút" : "Chuyển sang gửi theo ngày"}
             </Button>
+            <Link href="/nha-may" className="inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-brand-strong hover:bg-brand-weak">
+              <ClipboardPen className="h-3.5 w-3.5" />Mở cổng nhập liệu của nhà máy
+            </Link>
           </div>
-          <form className="flex flex-wrap items-end gap-2 border-t border-border pt-3" onSubmit={(e) => {
-            e.preventDefault();
-            send({ action: "correct", ts: `${ts.slice(0, 16)}:00+07:00`, p: Number(p.replace(",", ".")) }, `Đã gửi số liệu sửa cho ${fmtDateTime(`${ts.slice(0, 16)}:00+07:00`).slice(0, 16)}`);
-          }}>
-            <Field label="Sửa số liệu tại kỳ (giờ VN)"><DatePicker withTime value={ts} onChange={setTs} /></Field>
-            <Field label="Công suất mới (MW)"><Input inputMode="decimal" className="w-32" value={p} onChange={(e) => setP(e.target.value)} placeholder={nf2.format(0)} /></Field>
-            <Button type="submit" size="md" variant="outline" disabled={!s.configured || !ts || !p}>Gửi bản sửa</Button>
-          </form>
           <form className="flex flex-wrap items-end gap-2 border-t border-border pt-3" onSubmit={(e) => {
             e.preventDefault();
             send({ action: "resend", ...re }, `Đang gửi lại ${fmtDateTime(re.from).slice(0, 10)} – ${fmtDateTime(re.to).slice(0, 10)}`);

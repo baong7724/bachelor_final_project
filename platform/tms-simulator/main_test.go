@@ -44,6 +44,16 @@ func TestHalfHourlyInterpolatesAtPeriodCentre(t *testing.T) {
 	if math.Abs(w.Temp-15.75) > 1e-9 {
 		t.Fatalf("temp at 10:00 = %v", w.Temp)
 	}
+	// 2024 vintages have no precipitable water: periods stay, PW is NaN and left out of the row.
+	vals["total_column_integrated_water_vapour"] = make([]*float64, 48)
+	out = HalfHourly(times, vals, day, day)
+	w = out[day.Add(10*time.Hour).Unix()]
+	if len(out) != 27 || !math.IsNaN(w.PW) {
+		t.Fatalf("periods %d, PW %v", len(out), w.PW)
+	}
+	if r, _ := (&Feeder{plant: &Plant{p: map[int64]float64{day.Add(10 * time.Hour).Unix(): 20}}}).row(day.Add(10*time.Hour), w); r["precipitable_water"] != nil {
+		t.Fatalf("row sends PW %v", r["precipitable_water"])
+	}
 }
 
 func TestPowerFollowsIrradianceAndIsDeterministic(t *testing.T) {
@@ -85,7 +95,7 @@ func TestPowerPrefersPlantMeasurement(t *testing.T) {
 	if _, flag, src := f.Power(noon.Add(slot), w); src != "synthetic" || flag == nil {
 		t.Fatalf("unmeasured period must be synthesised with a flag: %v %v", flag, src)
 	}
-	r, _ := f.row(noon, w, nil)
+	r, _ := f.row(noon, w)
 	if _, has := r[curtailCol]; has {
 		t.Fatal("row must omit the curtailment column when the plant did not declare it")
 	}

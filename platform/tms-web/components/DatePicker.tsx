@@ -54,10 +54,12 @@ function shiftMonth(iso: string, months: number) {
  * year to pick a year. Arrow keys move the focused day (±1 / ±7), PageUp/PageDown change month,
  * Enter picks, Escape closes. `highlight` shades a range (the other end of a range picker).
  */
-export function DatePicker({ value, onChange, withTime = false, stepMin = 30, disabled, className, highlight }: {
+export function DatePicker({ value, onChange, withTime = false, stepMin = 30, disabled, className, highlight, min, max }: {
   value: string; onChange: (v: string) => void;
   withTime?: boolean; stepMin?: number; disabled?: boolean; className?: string;
   highlight?: { from: string; to: string };
+  /** Inclusive yyyy-MM-dd bounds: days outside are disabled and typed dates are clamped. */
+  min?: string; max?: string;
 }) {
   const [draft, setDraft] = useState<string | null>(null);
   const [open, setOpen] = useState(false);
@@ -104,11 +106,13 @@ export function DatePicker({ value, onChange, withTime = false, stepMin = 30, di
   const time = withTime ? value.slice(11, 16) || "00:00" : "";
   const emit = (d: string, t = time) => onChange(withTime ? `${d}T${t}` : d);
   const today = todayISO();
+  const outside = (d: string) => (!!min && d < min) || (!!max && d > max);
+  const clamp = (d: string) => (min && d < min ? min : max && d > max ? max : d);
 
   function commit() {
     if (draft == null) return;
     const v = parseVN(draft, withTime);
-    if (v) { onChange(v); setFocus(v.slice(0, 10)); }
+    if (v) { const d = clamp(v.slice(0, 10)); onChange(v.length > 10 ? d + v.slice(10) : d); setFocus(d); }
     setDraft(null);
   }
 
@@ -201,8 +205,8 @@ export function DatePicker({ value, onChange, withTime = false, stepMin = 30, di
                   <button
                     key={d} type="button" data-day={d} tabIndex={d === focus ? 0 : -1}
                     aria-label={toVN(d)} aria-pressed={sel} aria-current={d === today ? "date" : undefined}
-                    onClick={() => pick(d)} onFocus={() => setFocus(d)}
-                    className={cn(cell, "h-8",
+                    onClick={() => pick(d)} onFocus={() => setFocus(d)} disabled={outside(d)}
+                    className={cn(cell, "h-8 disabled:cursor-not-allowed disabled:opacity-30 disabled:hover:bg-transparent",
                       sel ? "bg-brand font-semibold text-brand-fg"
                         : end ? "bg-brand-weak font-semibold text-brand-strong"
                         : inRange ? "rounded-none bg-brand-weak/50 hover:bg-surface-2" : "hover:bg-surface-2",
@@ -254,7 +258,7 @@ export function DatePicker({ value, onChange, withTime = false, stepMin = 30, di
                 {times.map((t) => <option key={t} value={t}>{t}</option>)}
               </Select>
             ) : (
-              <button type="button" onClick={() => pick(today)} className="text-sm font-medium text-brand-strong hover:underline">Hôm nay</button>
+              <button type="button" onClick={() => pick(today)} disabled={outside(today)} className="text-sm font-medium text-brand-strong hover:underline disabled:invisible">Hôm nay</button>
             )}
             <button type="button" onClick={() => setOpen(false)} className="text-sm text-fg-muted hover:text-fg">Đóng</button>
           </div>

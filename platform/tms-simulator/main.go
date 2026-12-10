@@ -10,6 +10,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -47,8 +48,9 @@ type Feeder struct {
 	pushes  int
 	pushAt  time.Time
 	lastErr string
-	sent    map[string]int // rows pushed since start, by power source
-	resend  string         // progress of a running re-send, "" when idle
+	sent    map[string]int      // rows pushed since start, by power source
+	resend  string              // progress of a running re-send, "" when idle
+	manual  map[int64]time.Time // periods the operator sent through the form → never auto-sent
 }
 
 var client = &http.Client{Timeout: 60 * time.Second}
@@ -68,17 +70,26 @@ func (f *Feeder) call(method, path string, body, out any) error {
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
+		b, _ := io.ReadAll(resp.Body)
 		var e struct {
 			Message string `json:"message"`
 		}
-		_ = json.NewDecoder(resp.Body).Decode(&e)
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, e.Message)
+		_ = json.Unmarshal(b, &e)
+		return &httpErr{resp.StatusCode, e.Message, b}
 	}
 	if out != nil {
 		return json.NewDecoder(resp.Body).Decode(out)
 	}
 	return nil
 }
+
+type httpErr struct {
+	code int
+	msg  string
+	body []byte
+}
+
+func (e *httpErr) Error() string { return fmt.Sprintf("HTTP %d: %s", e.code, e.msg) }
 
 func (f *Feeder) fail(err error) {
 	f.mu.Lock()
@@ -131,15 +142,15 @@ func (f *Feeder) Power(t time.Time, w Wx) (p float64, flag any, source string) {
 	return v, 0, "synthetic"
 }
 
-func (f *Feeder) row(t time.Time, w Wx, override *float64) (map[string]any, string) {
+func (f *Feeder) row(t time.Time, w Wx) (map[string]any, string) {
 	p, flag, source := f.Power(t, w)
-	if override != nil {
-		p, source = *override, "correction"
-	}
 	r := map[string]any{"ts": t.In(ict).Format(time.RFC3339), "p_thuc_phat_mw": round(p, 3),
 		"ghi": round(w.GHI, 1), "dni": round(w.DNI, 1), "dhi": round(w.DHI, 1), "gti": round(w.GTI, 1),
 		"air_temp": round(w.Temp, 1), "cloud_opacity": round(w.Cloud, 1), "relative_humidity": round(w.RH, 1),
-		"precipitation_rate": round(w.Rain, 2), "precipitable_water": round(w.PW, 1)}
+		"precipitation_rate": round(w.Rain, 2)}
+	if !math.IsNaN(w.PW) {
+		r["precipitable_water"] = round(w.PW, 1)
+	}
 	if flag != nil {
 		r[curtailCol] = flag
 	}
@@ -151,7 +162,7 @@ func (f *Feeder) rows(ts []time.Time, wx map[int64]Wx) ([]map[string]any, map[st
 	var out []map[string]any
 	by := map[string]int{}
 	for _, t := range ts {
-		r, src := f.row(t, wx[t.Unix()], nil)
+		r, src := f.row(t, wx[t.Unix()])
 		out = append(out, r)
 		by[src]++
 	}
@@ -217,7 +228,18 @@ func (f *Feeder) step(now time.Time) {
 	f.mu.Lock()
 	last := f.last
 	f.mu.Unlock()
-	pending := Pending(last, Due(now, batch))
+	due := Pending(last, Due(now, batch))
+	var pending []time.Time
+	f.mu.Lock()
+	for _, t := range due {
+		if _, hand := f.manual[t.Unix()]; !hand {
+			pending = append(pending, t)
+		}
+	}
+	if len(pending) == 0 && len(due) > 0 {
+		f.last = due[len(due)-1] // everything due was sent by hand
+	}
+	f.mu.Unlock()
 	if len(pending) == 0 {
 		return
 	}
@@ -257,20 +279,107 @@ func (f *Feeder) step(now time.Time) {
 	}
 }
 
-// correct re-sends one period with its real weather and a hand-set output (a back-office correction).
-func (f *Feeder) correct(at time.Time, p float64) error {
-	l := at.In(ict)
+// ParseSlot reads a period start (RFC3339, or plant-local "2006-01-02T15:04" / "2006-01-02 15:04")
+// and enforces the contract: minute :00 or :30, 06:00–19:00 local, and already ended at `now`.
+func ParseSlot(v any, now time.Time) (time.Time, error) {
+	s, _ := v.(string)
+	t, err := time.Parse(time.RFC3339, s)
+	for _, layout := range []string{"2006-01-02T15:04", "2006-01-02 15:04"} {
+		if err != nil {
+			t, err = time.ParseInLocation(layout, s, ict)
+		}
+	}
+	if err != nil {
+		return t, fmt.Errorf("thời điểm %q không hợp lệ", s)
+	}
+	l := t.In(ict)
+	hm := l.Hour()*60 + l.Minute()
+	switch {
+	case l.Second() != 0 || l.Minute()%30 != 0:
+		return t, fmt.Errorf("kỳ phải bắt đầu ở phút :00 hoặc :30")
+	case hm < 6*60 || hm > 19*60:
+		return t, fmt.Errorf("chỉ nhận kỳ 06:00–19:00")
+	case t.Add(slot).After(now):
+		return t, fmt.Errorf("kỳ %s chưa kết thúc (hết lúc %s)", l.Format("15:04"), l.Add(slot).Format("15:04"))
+	}
+	return t, nil
+}
+
+// draft is what the automatic system would send for period t: a starting point for the form.
+func (f *Feeder) draft(t time.Time) (map[string]any, string, error) {
+	l := t.In(ict)
 	d := time.Date(l.Year(), l.Month(), l.Day(), 0, 0, 0, 0, ict)
 	wx, err := f.wx.Fetch(d, d, time.Now())
 	if err != nil {
-		return err
+		return nil, "", err
 	}
-	w, ok := wx[at.Unix()]
+	w, ok := wx[t.Unix()]
 	if !ok {
-		return fmt.Errorf("không có kỳ %s (chỉ 06:00–19:00, phút :00 hoặc :30)", l.Format("02/01/2006 15:04"))
+		return nil, "", fmt.Errorf("chưa có thời tiết Open-Meteo cho kỳ %s", l.Format("02/01 15:04"))
 	}
-	r, src := f.row(at, w, &p)
-	return f.push(fmt.Sprintf("correct-%s-%d", l.Format("200601021504"), time.Now().UnixNano()), []map[string]any{r}, map[string]int{src: 1})
+	r, src := f.row(t, w)
+	return r, src, nil
+}
+
+type Reject struct {
+	Index  int    `json:"index"`
+	Field  string `json:"field"`
+	Reason string `json:"reason"`
+}
+
+type Receipt struct {
+	OK       int      `json:"rows_ok"`
+	Rejected int      `json:"rows_rejected"`
+	Report   []Reject `json:"report"`
+	JobID    string   `json:"job_id,omitempty"`
+}
+
+// submit forwards operator rows through the public ingest API under the plant's key, after
+// the slot rules. Accepted periods are marked as hand-sent so the automatic loop skips them;
+// sending a period again is a correction (the platform keeps the newest value).
+func (f *Feeder) submit(rows []map[string]any, now time.Time) (Receipt, error) {
+	var rc Receipt
+	var good []map[string]any
+	var idx []int
+	for i, r := range rows {
+		t, err := ParseSlot(r["ts"], now)
+		if err != nil {
+			rc.Report = append(rc.Report, Reject{i, "ts", err.Error()})
+			continue
+		}
+		r["ts"] = t.In(ict).Format(time.RFC3339)
+		good, idx = append(good, r), append(idx, i)
+	}
+	if len(good) > 0 {
+		var out Receipt
+		err := f.call(http.MethodPost, "/api/v1/ingest/measurements",
+			map[string]any{"batch_id": fmt.Sprintf("form-%d", now.UnixNano()), "rows": good}, &out)
+		var he *httpErr
+		if err != nil && !(errors.As(err, &he) && he.code == http.StatusUnprocessableEntity) {
+			return rc, err
+		}
+		if he != nil {
+			_ = json.Unmarshal(he.body, &out)
+		}
+		bad := map[int]bool{}
+		for _, r := range out.Report {
+			bad[r.Index] = true
+			rc.Report = append(rc.Report, Reject{idx[r.Index], r.Field, r.Reason})
+		}
+		f.mu.Lock()
+		for j, r := range good {
+			if !bad[j] {
+				t, _ := time.Parse(time.RFC3339, r["ts"].(string))
+				f.manual[t.Unix()] = now
+			}
+		}
+		f.sent["manual"] += out.OK
+		f.pushes, f.pushAt = f.pushes+1, now
+		f.mu.Unlock()
+		rc.OK, rc.JobID = out.OK, out.JobID
+	}
+	rc.Rejected = len(rc.Report)
+	return rc, nil
 }
 
 // resendRange re-delivers whole local days [from, to] already sent (capped at the newest
@@ -343,7 +452,12 @@ func (f *Feeder) state() map[string]any {
 	st := map[string]any{"configured": f.key != "", "client": f.client, "paused": f.paused, "mode": mode,
 		"pushes": f.pushes, "last_error": f.lastErr, "start": f.start, "library_rows": len(f.synth.Load().lib),
 		"library": f.library, "weather": "Open-Meteo (thời tiết thực tại nhà máy)", "sent": maps.Clone(f.sent),
-		"plant_rows": len(f.plant.p)}
+		"plant_rows": len(f.plant.p), "pmax_mw": f.pmax}
+	manual := map[string]time.Time{}
+	for t, at := range f.manual {
+		manual[time.Unix(t, 0).In(ict).Format(time.RFC3339)] = at
+	}
+	st["manual"] = manual
 	if len(f.plant.p) > 0 {
 		st["plant_from"], st["plant_to"] = f.plant.from, f.plant.to
 	}
@@ -362,12 +476,12 @@ func (f *Feeder) state() map[string]any {
 func (f *Feeder) control(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodPost {
 		var body struct {
-			Action string  `json:"action"`
-			Mode   string  `json:"mode"`
-			TS     string  `json:"ts"`
-			P      float64 `json:"p"`
-			From   string  `json:"from"`
-			To     string  `json:"to"`
+			Action string           `json:"action"`
+			Mode   string           `json:"mode"`
+			TS     string           `json:"ts"`
+			From   string           `json:"from"`
+			To     string           `json:"to"`
+			Rows   []map[string]any `json:"rows"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, "JSON không hợp lệ", http.StatusBadRequest)
@@ -385,15 +499,35 @@ func (f *Feeder) control(w http.ResponseWriter, r *http.Request) {
 			f.mu.Lock()
 			f.batch = body.Mode == "batch"
 			f.mu.Unlock()
-		case "correct":
-			at, err := time.Parse(time.RFC3339, body.TS)
+		case "draft":
+			t, err := ParseSlot(body.TS, time.Now())
+			var row map[string]any
+			var src string
 			if err == nil {
-				err = f.correct(at, body.P)
+				row, src, err = f.draft(t)
 			}
 			if err != nil {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
+			writeJSON(w, map[string]any{"row": row, "source": src})
+			return
+		case "submit":
+			if len(body.Rows) == 0 || len(body.Rows) > 2000 {
+				http.Error(w, "submit cần 1–2000 dòng", http.StatusBadRequest)
+				return
+			}
+			if f.key == "" {
+				http.Error(w, "feeder chưa có khoá API", http.StatusServiceUnavailable)
+				return
+			}
+			rc, err := f.submit(body.Rows, time.Now())
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadGateway)
+				return
+			}
+			writeJSON(w, rc)
+			return
 		case "resend":
 			from, err1 := time.ParseInLocation("2006-01-02", body.From, ict)
 			to, err2 := time.ParseInLocation("2006-01-02", body.To, ict)
@@ -413,12 +547,16 @@ func (f *Feeder) control(w http.ResponseWriter, r *http.Request) {
 			}
 			go f.resendRange(from, to)
 		default:
-			http.Error(w, "action: pause | resume | mode | correct | resend", http.StatusBadRequest)
+			http.Error(w, "action: pause | resume | mode | resend | draft | submit", http.StatusBadRequest)
 			return
 		}
 	}
+	writeJSON(w, f.state())
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(f.state())
+	_ = json.NewEncoder(w).Encode(v)
 }
 
 func env(k, d string) string {
@@ -445,7 +583,7 @@ func main() {
 	days, _ := strconv.Atoi(env("TMS_FEED_HISTORY_DAYS", "365"))
 	now := time.Now().In(ict)
 	pmax := envFloat("TMS_PMAX_MW", 40)
-	f := &Feeder{plant: plant, flags: flags, pmax: pmax, library: "công suất đo 2024–2025 + thời tiết Solcast", sent: map[string]int{},
+	f := &Feeder{plant: plant, flags: flags, pmax: pmax, library: "công suất đo 2024–2025 + thời tiết Solcast", sent: map[string]int{}, manual: map[int64]time.Time{},
 		wx:  &WxClient{lat: env("TMS_SITE_LAT", "11.8652"), lon: env("TMS_SITE_LON", "107.0174"), tilt: env("TMS_PV_TILT", "10"), azimuth: env("TMS_PV_AZIMUTH", "0"), http: &http.Client{Timeout: 60 * time.Second}},
 		url: env("TMS_INGESTION_URL", "http://ingestion:8081"), key: os.Getenv("TMS_FEED_API_KEY"),
 		start: time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, ict).AddDate(0, 0, -days)}
