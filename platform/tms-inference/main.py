@@ -11,8 +11,9 @@ import threading
 
 import pandas as pd
 from fastapi import FastAPI, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
+import datasets
 import features as ft
 import training
 from adapters import champion
@@ -155,11 +156,14 @@ class TrainReq(BaseModel):
     weather_source: str = WEATHER_SOURCE
     holdout_days: int = 60
     n_estimators: int | None = None
-    auto_promote: bool = False
+    min_samples_leaf: int | None = None
+    max_features: float | None = None
+    weight_half_life_days: float | None = None  # sliding-weighted: sample weight halves every N days of age
+    result: str = "candidate"  # experiment: never serves until a person puts it in shadow
     lookback: int | None = None  # 48 = history + weather, 0 = weather-only; default: champion's
     issue_gap_minutes: int | None = None  # vintage age at the target's origin; default: product's 14:30 issue
     min_new_days: int = 0  # >0: skip (409) unless this much data arrived after the champion's
-    dataset_version: str | None = None  # train on the data as it stood at this version; default: everything now
+    dataset_version: str | None = None  # a frozen data version (POST /datasets); default: a new system version of everything
     trigger: str = "manual"
 
 
@@ -174,6 +178,32 @@ def training_start(req: TrainReq):
     return {"job_id": job_id, "status": "queued"}
 
 
+class DatasetReq(BaseModel):
+    name: str
+    description: str = ""
+    from_: str = Field(alias="from")
+    to: str
+    exclude: list[dict] = []  # [{from, to}] local days, inclusive
+
+
+@app.post("/datasets", status_code=201)
+def dataset_create(req: DatasetReq):
+    try:
+        return datasets.create(req.name, req.description, req.from_, req.to, req.exclude)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/datasets/{version}", status_code=204)
+def dataset_delete(version: str):
+    try:
+        datasets.delete(version)
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+
+
 @app.post("/models/upload", status_code=202)
 async def model_upload(request: Request, type: str, filename: str = "model.joblib", weather_source: str = "", holdout_days: int = 60):
     try:
@@ -182,6 +212,43 @@ async def model_upload(request: Request, type: str, filename: str = "model.jobli
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {"job_id": job_id, "status": "queued"}
+
+
+@app.get("/pipeline/settings")
+def pipeline_settings():
+    import lifecycle
+    return {"settings": lifecycle.settings(), "defaults": lifecycle.DEFAULTS}
+
+
+@app.put("/pipeline/settings")
+def pipeline_settings_save(body: dict):
+    import lifecycle
+    try:
+        return {"settings": lifecycle.save(body)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/pipeline/online")
+def pipeline_online():
+    """Where every shadow model stands against the online gate (same rule the trainer applies)."""
+    import lifecycle
+    from adapters import db
+    s = lifecycle.settings()
+    rows = lifecycle.online_status(db.online_days(), s, pd.Timestamp.now(tz="UTC"),
+                                   {t: training.threshold(t) for t in champion.HORIZON})
+    triggers = {}
+    for t in champion.HORIZON:
+        n, mape = db.official_window(t, s["triggers"]["mape"]["window_days"])
+        triggers[t] = {"official_n": n, "official_mape": mape, "threshold": training.threshold(t),
+                       "drift_psi": lifecycle.drift(t, s) if s["triggers"]["drift"]["enabled"] else None}
+    return {"rows": rows, "triggers": triggers}
+
+
+@app.get("/models/history")
+def model_history():
+    from adapters import db
+    return {"rows": db.history()}
 
 
 @app.get("/training/jobs")
@@ -203,13 +270,14 @@ def promote(version: str):
 
 class StageReq(BaseModel):
     stage: str
+    reason: str | None = None
 
 
 @app.post("/models/{version}/stage")
 def set_stage(version: str, req: StageReq):
     from adapters import db
     try:
-        return db.set_stage(version, req.stage, actor="ui")
+        return db.set_stage(version, req.stage, actor="ui", reason=req.reason)
     except ValueError as e:
         raise HTTPException(400, str(e))
 
@@ -246,9 +314,4 @@ async def _forever(run):
 
 @app.on_event("startup")
 def _startup():
-    try:
-        from adapters import db
-        db.fail_interrupted_jobs()
-    except Exception:  # no DB (offline benchmark) — nothing to clean
-        pass
-    _start_bus()
+    _start_bus()  # training jobs run in the trainer process (worker.py), not here

@@ -10,6 +10,7 @@ import { apiBase } from "@/lib/api";
 import { PageTitle, Card, CardBody, CardHeader, Button, Badge, Alert, Skeleton, Th, Td, Input, Field } from "@/lib/ui";
 import { nf, nf2, fmtDateTime, fmtRelative } from "@/lib/utils";
 import { DatePicker } from "@/components/DatePicker";
+import { DateRangePicker } from "@/components/DataTable";
 
 type JobResult = { job_id?: string; rows_ok?: number; rows_rejected?: number; dataset_version?: string; late_days?: string[] };
 const isJobResult = (value: unknown): value is JobResult => {
@@ -164,25 +165,31 @@ function Contract() {
   );
 }
 
-/** Demo only: the fake enterprise client that pushes the 2024–2025 dataset on the real clock. */
+/** Demo only: the fake plant system — real weather + the plant's own measured output (synthesised after it ends). */
 function Feeder() {
   const f = useFeeder();
   const s = f.data;
   const [ts, setTs] = useState("");
   const [p, setP] = useState("");
+  const [re, setRe] = useState({ from: "", to: "" });
   const send = (body: Parameters<typeof f.control.mutate>[0], ok: string) =>
     f.control.mutate(body, { onSuccess: () => toast.success(ok), onError: (e) => toast.error(e instanceof Error ? e.message : String(e)) });
   if (f.isError) return null;
   return (
     <Card>
-      <CardHeader title="Nguồn mô phỏng (demo)" desc="Một hệ thống giả của nhà máy, gửi qua API ở trên mỗi 30 phút mà không cần kích hoạt. Thời tiết là số liệu thực tại vị trí nhà máy (Open-Meteo); công suất được tổng hợp từ thời tiết đó bằng các kỳ tương tự trong dữ liệu vận hành 2024–2025. Dùng để thử mất kết nối, gửi theo ngày và sửa số liệu."
+      <CardHeader title="Nguồn mô phỏng (demo)" desc="Một hệ thống giả của nhà máy, gửi qua API ở trên mỗi 30 phút mà không cần kích hoạt. Thời tiết là số liệu thực tại vị trí nhà máy (Open-Meteo). Công suất là số đo thật của nhà máy cho đúng kỳ đó (SCADA 04/2024 – 12/2026); sau khi số đo hết, công suất được tổng hợp từ thời tiết bằng các kỳ tương tự trong số đo đó. Dùng để thử mất kết nối, gửi theo ngày, sửa và gửi lại số liệu."
         action={s && <Badge tone={!s.configured ? "danger" : s.paused ? "warn" : "ok"}>{!s.configured ? "chưa có khoá API" : s.paused ? "đang ngắt" : "đang gửi"}</Badge>} />
       <CardBody className="space-y-4 text-sm">
         {!s ? <Skeleton className="h-16" /> : <>
-          <p className="text-fg-muted">
-            Lịch sử bắt đầu từ {fmtDateTime(s.start).slice(0, 10)}; thư viện {nf.format(s.library_rows)} kỳ vận hành thật để tổng hợp công suất.
-            {s.last_ts ? ` Đã gửi đến kỳ ${fmtDateTime(s.last_ts).slice(0, 16)}.` : ""} {s.pushes} lần gửi từ khi khởi động.
-          </p>
+          <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
+            <dt className="text-fg-muted">Công suất thật</dt>
+            <dd>{s.plant_from && s.plant_to ? `${fmtDateTime(s.plant_from).slice(0, 10)} – ${fmtDateTime(s.plant_to).slice(0, 10)} (${nf.format(s.plant_rows)} kỳ)` : "không có tệp số đo, mọi kỳ là tổng hợp"}</dd>
+            <dt className="text-fg-muted">Tổng hợp sau đó</dt><dd>{nf.format(s.library_rows)} kỳ tương tự: {s.library}</dd>
+            <dt className="text-fg-muted">Đã gửi từ khi khởi động</dt>
+            <dd>{s.pushes} lô · {nf.format(s.sent?.real ?? 0)} kỳ số đo thật, {nf.format(s.sent?.synthetic ?? 0)} kỳ tổng hợp{s.sent?.correction ? `, ${s.sent.correction} kỳ sửa tay` : ""}</dd>
+            <dt className="text-fg-muted">Tiến độ</dt>
+            <dd>Lịch sử từ {fmtDateTime(s.start).slice(0, 10)}{s.last_ts ? `, đã gửi đến kỳ ${fmtDateTime(s.last_ts).slice(0, 16)}` : ""}{s.resending ? ` · đang gửi lại ngày ${s.resending}` : ""}</dd>
+          </dl>
           {s.last_error && <Alert>Lần gửi gần nhất lỗi: {s.last_error}</Alert>}
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" disabled={!s.configured} loading={f.control.isPending}
@@ -201,6 +208,14 @@ function Feeder() {
             <Field label="Sửa số liệu tại kỳ (giờ VN)"><DatePicker withTime value={ts} onChange={setTs} /></Field>
             <Field label="Công suất mới (MW)"><Input inputMode="decimal" className="w-32" value={p} onChange={(e) => setP(e.target.value)} placeholder={nf2.format(0)} /></Field>
             <Button type="submit" size="md" variant="outline" disabled={!s.configured || !ts || !p}>Gửi bản sửa</Button>
+          </form>
+          <form className="flex flex-wrap items-end gap-2 border-t border-border pt-3" onSubmit={(e) => {
+            e.preventDefault();
+            send({ action: "resend", ...re }, `Đang gửi lại ${fmtDateTime(re.from).slice(0, 10)} – ${fmtDateTime(re.to).slice(0, 10)}`);
+          }}>
+            <DateRangePicker from={re.from} to={re.to} onChange={setRe} />
+            <Button type="submit" size="md" variant="outline" disabled={!s.configured || !re.from || !re.to || !!s.resending}>Gửi lại khoảng này</Button>
+            <p className="w-full text-xs text-fg-muted">Gửi lại các ngày đã gửi với nguồn công suất hiện tại (ví dụ sau khi nhà máy gửi số đo mới). Nền tảng giữ giá trị mới nhất của mỗi kỳ; báo cáo 7 ngày gần nhất được chốt lại.</p>
           </form>
         </>}
       </CardBody>

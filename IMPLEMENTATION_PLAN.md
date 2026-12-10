@@ -33,7 +33,7 @@
 | Fallback | `fallback_reason` | Dự phòng | Official run made without the champion |
 | Data cut-off | `data_cutoff_at` | Dữ liệu đến | Last observation used |
 | Vintage | `weather_issued_at` | Bản tin thời tiết | Weather forecast issue used |
-| Snapshot | `training_snapshots` | Bộ dữ liệu huấn luyện | Frozen training rows |
+| Data version | `dataset_versions` (`kind = snapshot`) | Phiên bản dữ liệu | Named, frozen training rows (`/registry/datasets/<v>.csv.gz` + sha256) |
 | Policy | `training_policy` | Cách chọn dữ liệu | expanding / sliding / sliding_weighted |
 | Day close | `daily_reports` | Chốt ngày | Stored report of one day; new revision on late data |
 
@@ -387,6 +387,20 @@ shares `/registry`; memory limit set so a fit cannot starve inference.
 2025-07, sees progress, gets an `experiment` model with champion-vs-candidate metrics on the same
 points, and `/predict` latency during the fit stays within 2× its idle value.
 
+**Status (2026-12-10): implemented, with these deviations.**
+- Snapshots live in `dataset_versions` (migration `0010_datasets.sql`), not a new
+  `training_snapshots` table: `kind = 'snapshot'`, `name` (unique, case-insensitive), `spec`
+  (`{from, to, exclude}` in local days), `stats`, `path`, `dvc_hash` = sha256. Users build them on
+  Mô hình → Dữ liệu huấn luyện with a month × day calendar (drag to select, drag to exclude) or
+  from Dữ liệu → "Dùng khoảng này để huấn luyện". Automatic retrains freeze one through
+  `datasets.auto` using the policy in `pipeline_settings`. A dataset used by a model cannot be deleted.
+- The holdout is the last N days of the chosen data version (`holdout_days`); a separate
+  `{from, to}` holdout and `POST /models/{v}/backtest` are not done (backtests stay in Dự báo → So sánh).
+- `sliding_weighted` is expressed as `weight_half_life_days` on the job, independent of the range.
+- When the champion was trained on the holdout days, `metrics.champion_saw_holdout = true`: the
+  offline gate then only requires the QĐ67 threshold and the online gate decides "better".
+- Not done: the two-worker race test (the claim is a single `FOR UPDATE SKIP LOCKED` UPDATE).
+
 ### P5 — Lifecycle, online gate, automatic promotion
 
 **DB `0009_lifecycle.sql`**
@@ -429,6 +443,21 @@ points, and `/predict` latency during the fit stays within 2× its idle value.
 **Done when (demo settings `min_shadow_days = 3`):** a weekly retrain enters shadow, and 3 days
 later it is champion without any click. Báo cáo for the following day shows it in the
 lineage drawer only.
+
+**Status (2026-12-10): implemented** as `0011_lifecycle.sql` (the number 0009 was taken),
+`tms-inference/lifecycle.py` and `worker.py`.
+- The worker runs the online gate every `TMS_GATE_EVERY_S` (600 s) and the triggers every
+  `TMS_TRIGGER_EVERY_S` (3600 s) when no job is queued, instead of hooking day close.
+- Online MAPE is compared on `model_daily_scores` against the latest non-provisional
+  `daily_reports` revision; a day counts only if the shadow covered ≥ `min_day_coverage` of the
+  official points. `gate.auto_promote = false` turns the gate into a recommendation only.
+- Rollback is `POST /models/{v}/promote` on a retired version (same transaction, audit `from = retired`).
+- Pre-P5 candidates without an offline-gate audit row become `experiment` in the migration.
+- UI: Mô hình → Tổng quan is the lifecycle board (experiment → candidate → shadow with day
+  progress and verdict → champion) with trigger state and history; Mô hình → Tự động hoá edits
+  `pipeline_settings` (`GET/PUT /pipeline/settings`, `GET /pipeline/online`, `GET /models/history`).
+- The 3-day end-to-end promotion was not run on live data (the restored dump has 2 scored days);
+  it is covered by `test_lifecycle.py`.
 
 ### P6 — Pages
 Implement the §4 specs not yet delivered by P1–P5:

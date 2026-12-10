@@ -64,6 +64,13 @@ func ReportCutoff(ftype string, target time.Time) *time.Time {
 	return &t
 }
 
+// PreData: an intraday issue before the first daytime slot (06:00–06:30) has ended can only
+// run weather-only, so its fallback is expected, not an outage, and is not counted.
+func PreData(ftype string, issued time.Time) bool {
+	l := issued.In(SiteTZ)
+	return ftype == "D" && l.Hour()*60+l.Minute() < 6*60+30
+}
+
 // parseRange reads from/to as plant-local dates (to inclusive) or RFC3339.
 func parseRange(r *http.Request) (from, to time.Time, err error) {
 	q := r.URL.Query()
@@ -144,6 +151,9 @@ type Graded struct {
 	NForecast int              `json:"n_forecast"`
 	NActual   int              `json:"n_with_actual"`
 	NCurtail  int              `json:"n_curtailed"`
+	SumErr    float64          `json:"sum_err"`
+	MaxAPE    *float64         `json:"max_ape"`
+	MaxAPETS  *time.Time       `json:"max_ape_ts"`
 	Threshold float64          `json:"threshold"`
 	Pass      *bool            `json:"pass"`
 	Rows      []map[string]any `json:"rows"`
@@ -156,7 +166,8 @@ func Grade(points []pg.Point, pmax, threshold float64) Graded {
 	g := Graded{NForecast: len(points), Threshold: threshold, Rows: []map[string]any{}}
 	for _, p := range points {
 		row := map[string]any{"valid_ts": p.ValidTS, "issued_at": p.IssuedAt, "run_id": p.RunID, "model_version": p.ModelVersion,
-			"horizon_step": p.HorizonStep, "p_pred_mw": p.PPredMW, "p_actual_mw": p.PActualMW, "curtailed": p.Curtailed}
+			"horizon_step": p.HorizonStep, "p_pred_mw": p.PPredMW, "p_actual_mw": p.PActualMW, "curtailed": p.Curtailed,
+			"cloud_opacity": p.Cloud}
 		g.Rows = append(g.Rows, row)
 		if p.PActualMW == nil {
 			continue
@@ -172,7 +183,11 @@ func Grade(points []pg.Point, pmax, threshold float64) Graded {
 		ape := math.Abs(p.PPredMW-*p.PActualMW) / pmax * 100
 		row["ape_pct"] = ape
 		g.SumAPE += ape
+		g.SumErr += p.PPredMW - *p.PActualMW
 		g.N++
+		if g.MaxAPE == nil || ape > *g.MaxAPE {
+			g.MaxAPE, g.MaxAPETS = &ape, &p.ValidTS
+		}
 	}
 	if g.N > 0 {
 		mape := g.SumAPE / float64(g.N)
@@ -269,13 +284,26 @@ type Stats struct {
 	Pass   *bool            `json:"pass"`
 	Daily  []map[string]any `json:"daily"`
 	Hourly []map[string]any `json:"hourly"`
+	Cloud  []map[string]any `json:"cloud"`
 }
 
+// Cloud classes of the measured cloud_opacity (%) at the forecast timestamp.
+var cloudClasses = []struct {
+	Key   string
+	Upper float64
+}{{"Trời quang (< 30%)", 30}, {"Mây vừa (30–70%)", 70}, {"Nhiều mây (≥ 70%)", 101}}
+
 func summarize(g Graded, keep map[time.Time]bool, threshold float64) Stats {
-	st := Stats{Daily: []map[string]any{}, Hourly: []map[string]any{}}
+	st := Stats{Daily: []map[string]any{}, Hourly: []map[string]any{}, Cloud: []map[string]any{}}
 	var ape, abs, bias, maxe float64
-	type acc struct{ s, n float64 }
-	day, hour := map[string]*acc{}, map[int]*acc{}
+	type acc struct{ s, e, n float64 }
+	add := func(m map[string]*acc, k string, a, e float64) {
+		if m[k] == nil {
+			m[k] = &acc{}
+		}
+		m[k].s, m[k].e, m[k].n = m[k].s+a, m[k].e+e, m[k].n+1
+	}
+	day, hour, cloud := map[string]*acc{}, map[string]*acc{}, map[string]*acc{}
 	for _, row := range g.Rows {
 		a, graded := row["ape_pct"].(float64)
 		ts := row["valid_ts"].(time.Time)
@@ -286,17 +314,16 @@ func summarize(g Graded, keep map[time.Time]bool, threshold float64) Stats {
 		st.N++
 		ape, abs, bias, maxe = ape+a, abs+math.Abs(e), bias+e, math.Max(maxe, math.Abs(e))
 		l := ts.In(SiteTZ)
-		d := l.Format("2006-01-02")
-		if day[d] == nil {
-			day[d] = &acc{}
+		add(day, l.Format("2006-01-02"), a, e)
+		add(hour, fmt.Sprintf("%02d", l.Hour()), a, e)
+		if c, ok := row["cloud_opacity"].(*float64); ok && c != nil {
+			for _, cl := range cloudClasses {
+				if *c < cl.Upper {
+					add(cloud, cl.Key, a, e)
+					break
+				}
+			}
 		}
-		day[d].s += a
-		day[d].n++
-		if hour[l.Hour()] == nil {
-			hour[l.Hour()] = &acc{}
-		}
-		hour[l.Hour()].s += a
-		hour[l.Hour()].n++
 	}
 	if st.N == 0 {
 		return st
@@ -305,14 +332,23 @@ func summarize(g Graded, keep map[time.Time]bool, threshold float64) Stats {
 	m, ma, b := ape/n, abs/n, bias/n
 	pass := m <= threshold
 	st.MAPE, st.MAE, st.Bias, st.MaxErr, st.Pass = &m, &ma, &b, &maxe, &pass
-	for k, a := range day {
-		st.Daily = append(st.Daily, map[string]any{"day": k, "n": int(a.n), "mape": a.s / a.n})
+	list := func(m map[string]*acc, key string) []map[string]any {
+		out := []map[string]any{}
+		for k, a := range m {
+			out = append(out, map[string]any{key: k, "n": int(a.n), "mape": a.s / a.n, "bias_mw": a.e / a.n})
+		}
+		sort.Slice(out, func(i, j int) bool { return out[i][key].(string) < out[j][key].(string) })
+		return out
 	}
-	sort.Slice(st.Daily, func(i, j int) bool { return st.Daily[i]["day"].(string) < st.Daily[j]["day"].(string) })
-	for k, a := range hour {
-		st.Hourly = append(st.Hourly, map[string]any{"hour": k, "n": int(a.n), "mape": a.s / a.n})
+	st.Daily, st.Hourly = list(day, "day"), list(hour, "hour")
+	for _, h := range st.Hourly {
+		h["hour"], _ = strconv.Atoi(h["hour"].(string))
 	}
-	sort.Slice(st.Hourly, func(i, j int) bool { return st.Hourly[i]["hour"].(int) < st.Hourly[j]["hour"].(int) })
+	for _, cl := range cloudClasses { // fixed order, empty classes left out
+		if a := cloud[cl.Key]; a != nil {
+			st.Cloud = append(st.Cloud, map[string]any{"cloud": cl.Key, "n": int(a.n), "mape": a.s / a.n, "bias_mw": a.e / a.n})
+		}
+	}
 	return st
 }
 
@@ -386,12 +422,17 @@ func (h *Handler) target(w http.ResponseWriter, r *http.Request) {
 		httpx.JSON(w, 200, map[string]any{"targets": Targets})
 		return
 	}
-	ftype, _, pts, err := h.targetPoints(r)
+	ftype, day, pts, err := h.targetPoints(r)
 	if err != nil {
 		httpx.Fail(w, 400, err.Error())
 		return
 	}
 	g := Grade(pts, h.PmaxMW, h.threshold(ftype))
+	expected, err := h.Store.ExpectedDaytime(r.Context(), day)
+	if err != nil {
+		httpx.Fail(w, 500, err.Error())
+		return
+	}
 	var energy, peak float64
 	var peakTS *time.Time
 	runs, fallback := map[string]bool{}, 0
@@ -400,7 +441,7 @@ func (h *Handler) target(w http.ResponseWriter, r *http.Request) {
 		if p.PPredMW > peak {
 			peak, peakTS = p.PPredMW, &p.ValidTS
 		}
-		if !runs[p.RunID] && p.Fallback {
+		if !runs[p.RunID] && p.Fallback && !PreData(ftype, p.IssuedAt) {
 			fallback++
 		}
 		runs[p.RunID] = true
@@ -410,9 +451,17 @@ func (h *Handler) target(w http.ResponseWriter, r *http.Request) {
 		httpx.Fail(w, 500, err.Error())
 		return
 	}
-	httpx.JSON(w, 200, map[string]any{"targets": Targets, "type": ftype, "threshold": g.Threshold,
+	issues := []pg.Issue{} // D1/D2: every issue before the deadline (07:30 and 14:30), not only the reported one
+	if cutoff := ReportCutoff(ftype, day); cutoff != nil {
+		if issues, err = h.Store.Issues(r.Context(), ftype, day, day.AddDate(0, 0, 1), *cutoff); err != nil {
+			httpx.Fail(w, 500, err.Error())
+			return
+		}
+	}
+	httpx.JSON(w, 200, map[string]any{"targets": Targets, "type": ftype, "threshold": g.Threshold, "issues": issues,
 		"summary": map[string]any{"n_steps": len(pts), "n_with_actual": g.NActual, "energy_pred_mwh": energy, "peak_pred_mw": peak,
-			"peak_ts": peakTS, "fallback_runs": fallback, "accuracy": summarize(g, nil, g.Threshold)},
+			"peak_ts": peakTS, "fallback_runs": fallback, "accuracy": summarize(g, nil, g.Threshold),
+			"n_expected": expected, "coverage": Coverage(g, expected)},
 		"runs": lineage, "rows": g.Rows})
 }
 
@@ -501,12 +550,19 @@ func (h *Handler) exportReport(w http.ResponseWriter, r *http.Request) {
 		if d.Pass != nil {
 			pass = strconv.FormatBool(*d.Pass)
 		}
-		out[i] = []string{d.ReportDate, d.ForecastType, strconv.Itoa(d.Revision), d.Status, f2(d.Completeness * 100),
-			strconv.Itoa(d.NPoints), opt(d.MAPE), f2(d.Threshold), pass, opt(d.EnergyPredMWh), opt(d.EnergyActualMWh),
+		cov, bias := "", ""
+		if d.NExpected != nil {
+			cov = f2(Coverage(Graded{N: d.NPoints, NCurtail: d.NCurtailed}, *d.NExpected) * 100)
+		}
+		if d.SumErr != nil && d.NPoints > 0 {
+			bias = f2(*d.SumErr / float64(d.NPoints))
+		}
+		out[i] = []string{d.ReportDate, d.ForecastType, strconv.Itoa(d.Revision), d.Status, f2(d.Completeness * 100), cov,
+			strconv.Itoa(d.NPoints), opt(d.MAPE), f2(d.Threshold), pass, bias, opt(d.MaxAPE), opt(d.EnergyPredMWh), opt(d.EnergyActualMWh),
 			strconv.Itoa(d.FallbackSlots)}
 	}
-	csvOut(w, "bao_cao_ngay.csv", []string{"ngay", "loai", "phien_ban", "trang_thai", "du_lieu_pct", "so_diem",
-		"mape_pct", "nguong_pct", "dat", "san_luong_du_bao_mwh", "san_luong_thuc_te_mwh", "so_moc_du_phong"}, out)
+	csvOut(w, "bao_cao_ngay.csv", []string{"ngay", "loai", "phien_ban", "trang_thai", "du_lieu_pct", "phu_du_bao_pct", "so_diem",
+		"mape_pct", "nguong_pct", "dat", "lech_tb_mw", "ape_lon_nhat_pct", "san_luong_du_bao_mwh", "san_luong_thuc_te_mwh", "so_moc_du_phong"}, out)
 }
 
 func (h *Handler) exportStatus(w http.ResponseWriter, r *http.Request) {
@@ -527,8 +583,8 @@ func (h *Handler) exportStatus(w http.ResponseWriter, r *http.Request) {
 			peak = f2(*d.PeakMW)
 		}
 		out = append(out, []string{d.Day, strconv.Itoa(d.NObserved), f2(d.Completeness), f2(d.EnergyMWh), peak,
-			f2(d.InsolKWhM2), f2(d.CapFactor)})
+			f2(d.InsolKWhM2), f2(d.CapFactor), opt(d.AvgTemp), strconv.Itoa(d.NCurtailed)})
 	}
 	csvOut(w, "hien_trang.csv", []string{"ngay", "so_diem_do", "day_du_pct", "san_luong_mwh", "dinh_mw",
-		"buc_xa_kwh_m2", "he_so_cong_suat_pct"}, out)
+		"buc_xa_kwh_m2", "he_so_cong_suat_pct", "nhiet_do_tb_c", "so_moc_gioi_han"}, out)
 }

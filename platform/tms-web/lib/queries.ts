@@ -28,6 +28,8 @@ export type Measurement = {
   p_thuc_phat_mw: number | null;
   ghi: number | null;
   air_temp?: number | null;
+  cloud_opacity?: number | null;
+  curtailed?: boolean;
   is_observed: boolean;
 };
 export type Purpose = "official" | "shadow" | "analysis";
@@ -71,17 +73,19 @@ export type Schedule = {
 };
 export type StatusDay = {
   day: string; n_observed: number; completeness_pct: number; energy_mwh: number; peak_mw: number | null;
-  peak_ts: string | null; insolation_kwh_m2: number; avg_air_temp: number | null; capacity_factor_pct: number;
+  peak_ts: string | null; insolation_kwh_m2: number; avg_air_temp: number | null; capacity_factor_pct: number; n_curtailed: number;
 };
 export type StatusReport = {
   summary: { days: number; energy_mwh: number; insolation_kwh_m2: number; completeness_pct: number; days_missing: number; peak_mw?: number; peak_ts?: string };
   rows: StatusDay[];
 };
 export type DailyReport = {
-  report_date: string; forecast_type: string; revision: number; status: "provisional" | "final"; completeness: number;
+  report_date: string; forecast_type: string; revision: number; status: "provisional" | "final" | "incomplete"; completeness: number;
   n_forecast: number; n_points: number; n_curtailed: number; sum_ape: number | null; mape: number | null; threshold: number;
   pass: boolean | null; energy_pred_mwh: number | null; energy_actual_mwh: number | null; model_versions: string[];
   fallback_slots: number; generated_at: string;
+  /** Daytime slots with an actual (null on reports closed before coverage was stored). */
+  n_expected: number | null; sum_err: number | null; max_ape: number | null; max_ape_ts: string | null;
   detail?: {
     rows: { valid_ts: string; issued_at: string; run_id: string; model_version: string; p_pred_mw: number; p_actual_mw: number | null; ape_pct?: number; curtailed: boolean }[];
     runs: { id: string; origin_ts: string; slot_ts: string | null; model_version: string; weather_source: string; weather_issued_at: string | null; data_cutoff_at: string | null; fallback_reason: string | null }[];
@@ -90,6 +94,7 @@ export type DailyReport = {
 export type PeriodRow = {
   period: string; forecast_type: string; days: number; n_points: number; mape: number | null; threshold: number;
   days_pass: number; days_final: number; fallback_slots: number; energy_pred_mwh: number | null; energy_actual_mwh: number | null;
+  days_incomplete: number; n_curtailed: number; n_expected: number | null; bias_mw: number | null; max_ape: number | null;
 };
 export type LeaderRow = { model_version: string; purpose: Purpose; stage: string | null; days: number; n_points: number; mape: number | null; first_day: string; last_day: string };
 export type Metrics = {
@@ -97,6 +102,8 @@ export type Metrics = {
   n_days?: number; n_train?: number; threshold?: number; fit_seconds?: number; protocol?: string; note?: string;
   better_than_champion?: boolean; champion_same_holdout?: { mape_daytime: number } | null;
   candidate_same_holdout?: { mape_daytime: number } | null;
+  /** The champion had learned (some of) the holdout days: its score there is optimistic. */
+  champion_saw_holdout?: boolean | null;
 };
 export type Stage = "experiment" | "candidate" | "shadow" | "champion" | "retired" | "rejected";
 export type ModelVersion = {
@@ -108,6 +115,8 @@ export type ModelVersion = {
   metrics?: Metrics | null;
   threshold_pass?: boolean | null;
   dataset_version?: string | null;
+  dataset_name?: string | null;
+  dataset_spec?: DatasetSpec | null;
   weather_mode?: string | null;
   train_from?: string | null; train_to?: string | null;
   holdout_from?: string | null; holdout_to?: string | null;
@@ -115,19 +124,34 @@ export type ModelVersion = {
   lookback_steps?: number | null;
   issue_gap_minutes?: number | null;
   promoted_at?: string | null;
+  shadow_since?: string | null;
+  retired_at?: string | null;
+  reject_reason?: string | null;
   code_commit?: string | null;
   notes?: string | null;
   created_at?: string;
 };
+/** Local days, inclusive. */
+export type DayRange = { from: string; to: string };
+export type DatasetSpec = DayRange & { exclude: DayRange[] };
+export type DatasetStats = {
+  days_in_range: number; days_excluded: number; days_with_data: number; days_missing: number; rows: number;
+  coverage_pct: number; curtailed: number; energy_mwh: number;
+};
+/** A frozen training data version (migration 0010): a range of days minus excluded days. */
 export type DatasetVersion = {
-  version: string; kind?: string | null; source?: string | null; row_from?: string | null; row_to?: string | null;
-  row_count?: number | null; rows_rejected?: number | null; created_at?: string;
+  version: string; name: string; description?: string | null; spec: DatasetSpec; stats: DatasetStats;
+  created_by: string; row_count: number; dvc_hash: string; created_at: string;
+  models: { version: string; forecast_type: string; stage: Stage }[];
 };
 export type TrainingJob = {
   id: string; forecast_type: string; status: "queued" | "running" | "succeeded" | "failed";
-  params: Record<string, unknown>; error?: string | null; model_version?: string | null;
-  result?: { version: string; mape_daytime: number; champion_mape_daytime: number | null; threshold_pass: boolean; better_than_champion: boolean; promoted: boolean } | null;
-  created_at: string; finished_at?: string | null;
+  params: Record<string, unknown>; error?: string | null; model_version?: string | null; progress?: string | null;
+  result?: {
+    version: string; mape_daytime: number; champion_mape_daytime: number | null; threshold_pass: boolean; better_than_champion: boolean;
+    promoted: boolean; dataset_version?: string; champion_saw_holdout?: boolean | null; stage?: Stage; reject_reason?: string | null;
+  } | null;
+  created_at: string; started_at?: string | null; finished_at?: string | null;
 };
 export type WeatherCoverage = { provider: string; n: number; valid_from: string; valid_to: string; latest_issue: string };
 export type SourceClient = {
@@ -138,6 +162,7 @@ export type SourcesStatus = { now: string; clients: SourceClient[]; expected_tod
 export type FeederState = {
   configured: boolean; client: string; paused: boolean; mode: "realtime" | "batch"; pushes: number;
   last_error: string; last_ts?: string; last_push_at?: string; start: string; library_rows: number; weather: string;
+  library: string; plant_rows: number; plant_from?: string; plant_to?: string; sent: Record<string, number>; resending?: string;
 };
 
 /** What the user receives; the model behind it is the system's business. */
@@ -232,6 +257,20 @@ export function useModelVersions() {
 export function useDatasetVersions() {
   return useQuery({ queryKey: ["dataset-versions"], queryFn: () => apiGet<{ rows: DatasetVersion[] }>("/api/v1/dataset-versions"), staleTime: STALE, retry: false });
 }
+export function useCreateDataset() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (body: DatasetSpec & { name: string; description: string }) => apiPost<DatasetVersion>("/api/v1/datasets", body),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["dataset-versions"] }),
+  });
+}
+export function useDeleteDataset() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (version: string) => apiSend("DELETE", `/api/v1/datasets/${encodeURIComponent(version)}`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["dataset-versions"] }),
+  });
+}
 
 export function useTrainingJobs() {
   return useQuery({
@@ -245,10 +284,44 @@ export function useTrainingJobs() {
 export function useStartTraining() {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: (body: { type: string; holdout_days: number; n_estimators: number | null; auto_promote: boolean; lookback: number; dataset_version?: string }) =>
+    mutationFn: (body: {
+      type: string; holdout_days: number; lookback: number; dataset_version?: string; result: "experiment" | "candidate";
+      n_estimators: number | null; min_samples_leaf: number | null; max_features: number | null; weight_half_life_days: number | null;
+    }) =>
       apiPost<{ job_id: string }>("/api/v1/training/jobs", body),
-    onSettled: () => qc.invalidateQueries({ queryKey: ["training-jobs"] }),
+    onSettled: () => { qc.invalidateQueries({ queryKey: ["training-jobs"] }); qc.invalidateQueries({ queryKey: ["dataset-versions"] }); },
   });
+}
+
+/** Mô hình → Tự động: data policy for automatic retrains, retrain triggers, promotion gates. */
+export type PipelineSettings = {
+  policy: { kind: "expanding" | "sliding"; months: number };
+  triggers: { min_new_days: number; mape: { enabled: boolean; window_days: number; min_points: number }; drift: { enabled: boolean; psi: number; days: number } };
+  gate: { auto_promote: boolean; margin: number; min_shadow_days: number; max_shadow_days: number; max_shadow_per_type: number; min_day_coverage: number };
+};
+export function usePipelineSettings() {
+  return useQuery({ queryKey: ["pipeline-settings"], queryFn: () => apiGet<{ settings: PipelineSettings; defaults: PipelineSettings }>("/api/v1/pipeline/settings"), staleTime: STALE, retry: false });
+}
+export function useSavePipelineSettings() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (s: PipelineSettings) => apiSend<{ settings: PipelineSettings }>("PUT", "/api/v1/pipeline/settings", s),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["pipeline-settings"] }); qc.invalidateQueries({ queryKey: ["pipeline-online"] }); },
+  });
+}
+/** A shadow model against the online gate; `behind` = enough days but not better. */
+export type OnlineRow = {
+  version: string; forecast_type: string; shadow_since: string; days: number; min_days: number; max_days: number; expires_at: string;
+  mape: number | null; official_mape: number | null; n_points: number; threshold: number; margin: number;
+  verdict: "waiting" | "pass" | "behind" | "expired";
+};
+export type TriggerState = { official_n: number; official_mape: number | null; threshold: number; drift_psi: Record<string, number> | null };
+export function useOnlineGate() {
+  return useQuery({ queryKey: ["pipeline-online"], queryFn: () => apiGet<{ rows: OnlineRow[]; triggers: Record<string, TriggerState> }>("/api/v1/pipeline/online"), staleTime: 60_000, retry: false });
+}
+export type HistoryRow = { action: string; entity: string; at: string; detail: { from?: string | null; to?: string; actor?: string; reason?: string | null; previous?: string | null; forecast_type?: string } };
+export function useModelHistory() {
+  return useQuery({ queryKey: ["model-history"], queryFn: () => apiGet<{ rows: HistoryRow[] }>("/api/v1/models/history"), staleTime: 30_000, retry: false });
 }
 
 export function useUploadModel() {
@@ -264,7 +337,7 @@ export function usePromote() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (version: string) => apiPost<{ version: string; previous: string | null }>(`/api/v1/models/${version}/promote`, {}),
-    onSettled: () => qc.invalidateQueries({ queryKey: ["model-versions"] }),
+    onSettled: () => { qc.invalidateQueries({ queryKey: ["model-versions"] }); qc.invalidateQueries({ queryKey: ["model-history"] }); qc.invalidateQueries({ queryKey: ["pipeline-online"] }); },
   });
 }
 
@@ -272,7 +345,7 @@ export function useSetStage() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ version, stage }: { version: string; stage: Stage }) => apiPost<{ version: string; from: Stage; to: Stage }>(`/api/v1/models/${version}/stage`, { stage }),
-    onSettled: () => qc.invalidateQueries({ queryKey: ["model-versions"] }),
+    onSettled: () => { qc.invalidateQueries({ queryKey: ["model-versions"] }); qc.invalidateQueries({ queryKey: ["model-history"] }); qc.invalidateQueries({ queryKey: ["pipeline-online"] }); },
   });
 }
 
@@ -351,7 +424,8 @@ export function useRunsSince(date: string) {
 
 export type CompareStats = {
   n: number; mape: number | null; mae_mw: number | null; bias_mw: number | null; max_err_mw: number | null; pass: boolean | null;
-  daily: { day: string; n: number; mape: number }[]; hourly: { hour: number; n: number; mape: number }[];
+  daily: { day: string; n: number; mape: number; bias_mw: number }[]; hourly: { hour: number; n: number; mape: number; bias_mw: number }[];
+  cloud?: { cloud: string; n: number; mape: number; bias_mw: number }[];
 };
 export type CompareRow = { model_version: string; official: boolean; n_forecast: number; n_curtailed: number; own: CompareStats; common: CompareStats };
 
@@ -369,10 +443,24 @@ export function useCompare(type: string, from: string, to: string, models: strin
 export type Target = { type: string; label: string; horizon: string; issue: string; rule: string };
 export type TargetReport = {
   targets: Target[]; type: string; threshold: number;
-  summary: { n_steps: number; n_with_actual: number; energy_pred_mwh: number; peak_pred_mw: number; peak_ts: string | null; fallback_runs: number; accuracy: CompareStats };
+  summary: { n_steps: number; n_with_actual: number; energy_pred_mwh: number; peak_pred_mw: number; peak_ts: string | null; fallback_runs: number;
+    accuracy: CompareStats; n_expected: number; coverage: number };
+  /** D1/D2: every official issue before the deadline (07:30, 14:30); the last one is reported. */
+  issues: { run_id: string; issued_at: string; model_version: string; fallback: boolean;
+    rows: { valid_ts: string; p_pred_mw: number; p10_mw: number | null; p90_mw: number | null }[] }[];
   runs: NonNullable<DailyReport["detail"]>["runs"];
   rows: { valid_ts: string; issued_at: string; model_version: string; p_pred_mw: number; p_actual_mw: number | null; ape_pct?: number; curtailed: boolean }[];
 };
+
+export function useStatusReport(from: string, to: string) {
+  return useQuery({
+    queryKey: ["status", from, to],
+    queryFn: () => apiGet<StatusReport>(`/api/v1/reports/status?from=${from}&to=${to}`),
+    enabled: !!from && !!to,
+    staleTime: 30_000,
+    retry: false,
+  });
+}
 
 export function useTargets() {
   return useQuery({ queryKey: ["targets"], queryFn: () => apiGet<{ targets: Target[] }>("/api/v1/reports/target"), staleTime: Infinity });
@@ -395,7 +483,7 @@ export function useFeeder() {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["feeder"], queryFn: () => apiGet<FeederState>("/api/v1/simulator"), refetchInterval: 30_000, retry: false });
   const control = useMutation({
-    mutationFn: (body: { action: "pause" | "resume" | "mode" | "correct"; mode?: string; ts?: string; p?: number }) => apiPost<FeederState>("/api/v1/simulator", body),
+    mutationFn: (body: { action: "pause" | "resume" | "mode" | "correct" | "resend"; mode?: string; ts?: string; p?: number; from?: string; to?: string }) => apiPost<FeederState>("/api/v1/simulator", body),
     onSuccess: (data) => { qc.setQueryData(["feeder"], data); qc.invalidateQueries({ queryKey: ["sources"] }); },
   });
   return { ...q, control };

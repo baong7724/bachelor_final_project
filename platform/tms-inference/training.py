@@ -9,9 +9,7 @@ Two weather modes for the future block:
 """
 from __future__ import annotations
 
-import hashlib
 import os
-import threading
 import time
 import uuid
 
@@ -21,6 +19,7 @@ import pandas as pd
 from sklearn.base import clone
 from sklearn.ensemble import ExtraTreesRegressor
 
+import datasets
 import features as ft
 from adapters import champion
 
@@ -29,11 +28,17 @@ THRESHOLD = {"D": float(os.getenv("TMS_MAPE_INTRADAY", "11.5"))}
 AHEAD = float(os.getenv("TMS_MAPE_AHEAD", "15"))
 MARGIN = float(os.getenv("TMS_PROMOTE_MARGIN", "0.1"))
 ISSUE_GAP = {"D": 0, "D1": 9 * 60, "D2": 33 * 60}
-_lock = threading.Lock()
+_job: str | None = None  # the job the trainer is running, for progress lines
 
 
 class NoNewData(ValueError):
-    """Scheduled retrain skipped: not enough data arrived since the champion's."""  # ponytail: one training at a time; a queue service if jobs pile up
+    """Scheduled retrain skipped: not enough data arrived since the champion's."""
+
+
+def _progress(text: str) -> None:
+    if _job:
+        from adapters import db
+        db.set_progress(_job, text)
 
 
 def threshold(ftype: str) -> float:
@@ -109,10 +114,21 @@ def make_samples(df: pd.DataFrame, horizon: int, futures: list[np.ndarray],
     return x[ok], target[steps][ok], df.index[idx][ok], graded[steps][ok], fut_cz[ok]
 
 
-def samples_for(df: pd.DataFrame, horizon: int, futures: list[np.ndarray], lookback: int, cols: list[str]):
-    """make_samples for a model family; `futures` hold all FUTURE_COLS."""
+def samples_for(df: pd.DataFrame, horizon: int, futures: list[np.ndarray], lookback: int, cols: list[str],
+                excluded: set | None = None):
+    """make_samples for a model family; `futures` hold all FUTURE_COLS. Samples whose
+    history window or targets touch an excluded day are dropped: those days are gaps
+    in the dataset, and the grid would otherwise fill them with zeros."""
     ci = [ft.FUTURE_COLS.index(c) for c in cols]
-    return make_samples(df, horizon, [f[:, ci] for f in futures], lookback, cols)
+    s = make_samples(df, horizon, [f[:, ci] for f in futures], lookback, cols)
+    if not excluded:
+        return s
+    origins = s[2]
+    bad = np.zeros(len(origins), bool)
+    days = pd.DatetimeIndex(sorted(excluded))
+    for edge in (-STEP * max(lookback - 1, 0), pd.Timedelta(0), STEP * horizon):  # spans ≤ 28 h: 3 probes cover every day
+        bad |= np.asarray((origins + edge).normalize().isin(days))
+    return tuple(a[~bad] for a in s)
 
 
 def evaluate(y: np.ndarray, pred: np.ndarray, daytime: np.ndarray, origins: pd.DatetimeIndex) -> dict:
@@ -145,22 +161,30 @@ def _predict(model, x: np.ndarray, fut_cz: np.ndarray) -> np.ndarray:
     return pred
 
 
-def run(job_id: str, ftype: str, params: dict, work=None) -> None:
+def run(job_id: str, ftype: str, params: dict) -> None:
+    """One claimed job, in the trainer process (worker.py); the job row is the result channel."""
+    global _job
     from adapters import db
-    with _lock:
-        try:
-            db.update_job(job_id, "running")
-            result = (work or _train)(ftype, params)
-            db.update_job(job_id, "succeeded", result=result, model_version=result["version"])
-        except Exception as e:  # job record is the error channel
-            db.update_job(job_id, "failed", error=f"{type(e).__name__}: {e}")
+    _job = job_id
+    try:
+        result = (_evaluate_upload if params.get("kind") == "upload" else _train)(ftype, params)
+        db.update_job(job_id, "succeeded", result=result, model_version=result["version"])
+        db.set_progress(job_id, "Xong")
+    except Exception as e:  # job record is the error channel
+        db.update_job(job_id, "failed", error=f"{type(e).__name__}: {e}")
+        if params.get("_auto_dataset"):  # a failed run leaves no system version behind
+            try:
+                datasets.delete(params["_auto_dataset"])
+            except (LookupError, ValueError):
+                pass
+    finally:
+        _job = None
 
 
-def _prepare(ftype: str, weather: str, issue_gap: int = 0, as_of: dict | None = None):
+def _prepare(ftype: str, weather: str, issue_gap: int, hist: pd.DataFrame):
     from adapters import db
-    hist = db.load_measurements(None, as_of["row_to"], as_of["created_at"]) if as_of else db.load_measurements()
     if hist.empty:
-        raise ValueError("Chưa có dữ liệu thực đo")
+        raise ValueError("Phiên bản dữ liệu không có số liệu đo")
     df = ft.prepare_from_records(hist)
     vintages = None
     if weather.startswith("forecast:"):
@@ -181,14 +205,25 @@ def _champion(ftype: str):
         return None, None
 
 
-def _versus(art, df, horizon, futures, s, family, test, model):
+def _dataset(ftype: str, params: dict) -> tuple[dict, pd.DataFrame]:
+    """The frozen data version to learn from: the one the user picked, else a new
+    system version holding everything observed so far (scheduled retrains, uploads)."""
+    version = params.get("dataset_version")
+    if not version:
+        _progress("Tạo phiên bản dữ liệu theo chính sách huấn luyện")
+        version = params["_auto_dataset"] = datasets.auto(ftype, params.get("trigger", "manual"))["version"]
+    _progress("Đọc phiên bản dữ liệu (kiểm tra sha256)")
+    return datasets.load(version)
+
+
+def _versus(art, df, horizon, futures, s, family, test, model, excluded=None):
     """Champion vs candidate on the SAME holdout origins, each fed its own feature
     family (history+weather vs weather-only) under the same weather mode."""
     if art is None:
         return None, None
     x, y, origins, graded, fut_cz = s
     fam = ft.config_of(art)
-    xc, yc, oc, gc, fc = s if fam == family else samples_for(df, horizon, futures, *fam)
+    xc, yc, oc, gc, fc = s if fam == family else samples_for(df, horizon, futures, *fam, excluded)
     if getattr(art["model"], "n_features_in_", xc.shape[1]) != xc.shape[1]:
         return None, None
     tc = np.isin(oc, origins[test])
@@ -199,26 +234,39 @@ def _versus(art, df, horizon, futures, s, family, test, model):
             evaluate(y[common], _predict(model, x[common], fut_cz[common]), graded[common], origins[common]))
 
 
-def _gate(ftype: str, metrics: dict, champ: dict | None, cand: dict | None) -> dict:
+def _gate(ftype: str, metrics: dict, champ: dict | None, cand: dict | None, parent: str | None = None,
+          holdout_from=None) -> dict:
+    """Offline gate. `champion_saw_holdout`: the champion was trained on (some of) the
+    holdout days, so its score there is optimistic and the comparison favours it."""
+    from adapters import db
     thr = threshold(ftype)
+    seen = None
+    if parent and holdout_from is not None and champ is not None:
+        trained_to = (db.model(parent) or {}).get("train_to")
+        seen = trained_to is not None and not pd.isna(trained_to) and \
+            ft.to_local_naive(pd.Timestamp(trained_to)) >= holdout_from
     return {"threshold": thr, "margin": MARGIN, "threshold_pass": metrics["mape_daytime"] <= thr,
             "better_than_champion": champ is None or cand["mape_daytime"] < champ["mape_daytime"] - MARGIN,
-            "champion_same_holdout": champ, "candidate_same_holdout": cand}
+            "champion_same_holdout": champ, "candidate_same_holdout": cand, "champion_saw_holdout": seen}
 
 
-def _finish(row: dict, gate: dict, auto_promote: bool, parent: str | None) -> dict:
+def _finish(row: dict, gate: dict, result: str, parent: str | None) -> dict:
+    """Register the model; the offline gate decides its stage (lifecycle.after_offline).
+    Promotion is never decided here: only the online gate, or a person, makes a champion."""
+    import lifecycle
     from adapters import db
-    db.insert_model_version(row)
-    promoted = bool(auto_promote and gate["threshold_pass"] and gate["better_than_champion"])
-    if promoted:
-        db.promote(row["version"], actor="auto")
-        champion.reload_cache()
+    _progress("Đăng ký phiên bản mô hình")
+    s = lifecycle.settings()
+    stage, why = lifecycle.after_offline(row["forecast_type"], gate, result, db.count_stage(row["forecast_type"], "shadow"), s)
+    db.insert_model_version({**row, "stage": stage, "reject_reason": why})
     champ, cand = gate["champion_same_holdout"], gate["candidate_same_holdout"]
+    promoted = False
     return {"version": row["version"], "mape_daytime": row["metrics"]["mape_daytime"], "champion": parent,
             "champion_mape_daytime": champ and champ["mape_daytime"],
             "candidate_same_holdout_mape": cand and cand["mape_daytime"],
             "threshold_pass": gate["threshold_pass"], "better_than_champion": gate["better_than_champion"],
-            "promoted": promoted, "dataset_version": row["dataset_version"]}
+            "promoted": promoted, "dataset_version": row["dataset_version"],
+            "champion_saw_holdout": gate.get("champion_saw_holdout"), "stage": stage, "reject_reason": why}
 
 
 def _to_utc(t) -> str:
@@ -233,38 +281,46 @@ def _train(ftype: str, params: dict) -> dict:
     lookback = int(params.get("lookback", ft.LOOKBACK))
     cols = ft.FUTURE_COLS if lookback else ft.NWP_COLS
     gap = _gap(ftype, params.get("issue_gap_minutes"))
-    as_of = None
-    if params.get("dataset_version"):
-        as_of = db.dataset_version(params["dataset_version"])
-        if as_of is None:
-            raise ValueError(f"Không có phiên bản dữ liệu {params['dataset_version']}")
+    ds, hist = _dataset(ftype, params)
+    excluded = datasets.excluded_days(ds["spec"])
 
-    hist, df, vintages, futures = _prepare(ftype, weather, gap, as_of)
-    s = samples_for(df, horizon, futures, lookback, cols)
+    _progress("Ghép thời tiết và tạo mẫu")
+    hist, df, vintages, futures = _prepare(ftype, weather, gap, hist)
+    s = samples_for(df, horizon, futures, lookback, cols, excluded)
     x, y, origins, graded, fut_cz = s
     if len(x) < 500:
-        raise ValueError(f"Quá ít mẫu ({len(x)}) để huấn luyện")
+        raise ValueError(f"Quá ít mẫu ({len(x)}) để huấn luyện trên “{ds['name']}”")
 
     holdout_from = origins.max() - pd.Timedelta(days=holdout_days)
     test = np.asarray(origins >= holdout_from)
     train = np.asarray(origins + STEP * horizon < holdout_from)  # no target overlap
     if train.sum() < 300 or test.sum() < 50:
-        raise ValueError("Không đủ mẫu cho tập train/holdout")
+        span = (origins.max() - origins.min()).days
+        raise ValueError(f"“{ds['name']}” có {span} ngày dùng được; cần nhiều hơn {holdout_days} ngày kiểm tra"
+                         " + khoảng 30 ngày huấn luyện. Chọn khoảng dài hơn hoặc giảm số ngày kiểm tra.")
 
     parent, art = _champion(ftype)
     same_family = art is not None and ft.config_of(art) == (lookback, cols)
     model = clone(art["model"]) if same_family else ExtraTreesRegressor(
         n_estimators=60, min_samples_leaf=4, max_features=0.7, n_jobs=-1, random_state=42)
-    if params.get("n_estimators") and "n_estimators" in model.get_params():
-        model.set_params(n_estimators=int(params["n_estimators"]))
+    for k, cast in (("n_estimators", int), ("min_samples_leaf", int), ("max_features", float)):
+        if params.get(k) and k in model.get_params():
+            model.set_params(**{k: cast(params[k])})
+    # Sliding-weighted policy: a sample's weight halves every `half_life` days of age.
+    half_life = float(params.get("weight_half_life_days") or 0)
+    weight = None
+    if half_life > 0:
+        age = (origins[train].max() - origins[train]).days.to_numpy(float)
+        weight = 0.5 ** (age / half_life)
+    _progress(f"Huấn luyện trên {int(train.sum()):,} mẫu".replace(",", "."))
     t0 = time.perf_counter()
-    model.fit(x[train], y[train])
+    model.fit(x[train], y[train], sample_weight=weight)
     fit_s = time.perf_counter() - t0
+    _progress("Chấm trên các ngày kiểm tra và so với mô hình chính")
     metrics = evaluate(y[test], _predict(model, x[test], fut_cz[test]), graded[test], origins[test])
-    gate = _gate(ftype, metrics, *_versus(art, df, horizon, futures, s, (lookback, cols), test, model))
+    gate = _gate(ftype, metrics, *_versus(art, df, horizon, futures, s, (lookback, cols), test, model, excluded),
+                 parent, origins[test].min())
 
-    ds = _dataset_version(hist, vintages, weather)
-    db.insert_dataset_version(ds)
     family = "" if lookback else "-nwp"
     version = f"mv-{ftype}{family}-{pd.Timestamp.now(tz='UTC'):%Y%m%d-%H%M%S}"
     champion.REGISTRY_DIR.mkdir(parents=True, exist_ok=True)
@@ -288,9 +344,9 @@ def _train(ftype: str, params: dict) -> dict:
         "train_from": _to_utc(origins[train].min()), "train_to": _to_utc(origins[train].max()),
         "holdout_from": _to_utc(origins[test].min()), "holdout_to": _to_utc(origins[test].max()),
         "parent_version": parent, "notes": f"{recipe}; n_estimators={model.get_params().get('n_estimators')}"
-        + (f"; dữ liệu theo phiên bản {params['dataset_version']}" if as_of else ""),
+        f"; dữ liệu “{ds['name']}”",
         "lookback_steps": lookback, "issue_gap_minutes": gap,
-    }, gate, params.get("auto_promote"), parent)
+    }, gate, params.get("result", "candidate"), parent)
 
 
 def check_artifact(art, horizon: int) -> None:
@@ -330,10 +386,10 @@ def start_upload(ftype: str, data: bytes, filename: str, params: dict) -> str:
         path.unlink(missing_ok=True)
         why = str(e) if isinstance(e, ValueError) else f"không đọc được tệp joblib ({type(e).__name__}: {e})"
         raise ValueError(f"Artifact không hợp lệ: {why}") from e
-    params = {**params, "version": version, "artifact_path": str(path), "filename": filename, "trigger": "upload"}
+    params = {**params, "version": version, "artifact_path": str(path), "filename": filename, "trigger": "upload",
+              "kind": "upload"}
     job_id = str(uuid.uuid4())
-    db.create_job(job_id, ftype, params)
-    threading.Thread(target=run, args=(job_id, ftype, params, _evaluate_upload), daemon=True).start()
+    db.create_job(job_id, ftype, params)  # the trainer worker picks it up
     return job_id
 
 
@@ -345,8 +401,10 @@ def _evaluate_upload(ftype: str, params: dict) -> dict:
     lookback, cols = ft.config_of(art)
     weather = cfg.get("weather_mode") or params.get("weather_source") or "oracle"
     gap = _gap(ftype, cfg.get("issue_gap_minutes"))
-    hist, df, vintages, futures = _prepare(ftype, weather, gap)
-    s = samples_for(df, horizon, futures, lookback, cols)
+    ds, hist = _dataset(ftype, params)
+    excluded = datasets.excluded_days(ds["spec"])
+    hist, df, vintages, futures = _prepare(ftype, weather, gap, hist)
+    s = samples_for(df, horizon, futures, lookback, cols, excluded)
     x, y, origins, graded, fut_cz = s
     train_to = cfg.get("train_to") or (f"{cfg['train_year']}-12-31T23:59:59+07:00" if cfg.get("train_year") else None)
     if train_to:
@@ -359,9 +417,8 @@ def _evaluate_upload(ftype: str, params: dict) -> dict:
         raise ValueError("Không đủ mốc dữ liệu sau khoảng huấn luyện của model để đánh giá")
     metrics = evaluate(y[test], _predict(art["model"], x[test], fut_cz[test]), graded[test], origins[test])
     parent, champ = _champion(ftype)
-    gate = _gate(ftype, metrics, *_versus(champ, df, horizon, futures, s, (lookback, cols), test, art["model"]))
-    ds = _dataset_version(hist, vintages, weather)
-    db.insert_dataset_version(ds)
+    gate = _gate(ftype, metrics, *_versus(champ, df, horizon, futures, s, (lookback, cols), test, art["model"], excluded),
+                 parent, origins[test].min())
     return _finish({
         "version": params["version"], "artifact_path": params["artifact_path"], "algo": type(art["model"]).__name__,
         "forecast_type": ftype, "horizon_steps": horizon, "dataset_version": ds["version"],
@@ -372,21 +429,7 @@ def _evaluate_upload(ftype: str, params: dict) -> dict:
         "holdout_from": _to_utc(origins[test].min()), "holdout_to": _to_utc(origins[test].max()),
         "parent_version": parent, "notes": f"Tải lên: {params['filename']}" + ("" if train_to else "; không khai báo train_to, sai số có thể lạc quan"),
         "lookback_steps": lookback, "issue_gap_minutes": gap,
-    }, gate, False, parent)
-
-
-def _dataset_version(hist: pd.DataFrame, vintages, weather: str) -> dict:
-    h = hashlib.sha256()
-    h.update(pd.util.hash_pandas_object(hist[["timestamp", "p_thuc_phat_mw"]], index=False).values.tobytes())
-    if vintages is not None:
-        h.update(pd.util.hash_pandas_object(vintages[["valid_at", "issued_at", "ghi"]], index=False).values.tobytes())
-    digest = h.hexdigest()
-    return {"version": f"ds-{digest[:12]}", "hash": digest, "source": f"db:measurements+{weather}",
-            "row_from": hist["timestamp"].min().isoformat(), "row_to": hist["timestamp"].max().isoformat(),
-            "row_count": int(len(hist)),
-            "feature_config": {"lookback": ft.LOOKBACK, "resolution_min": ft.RESOLUTION_MIN,
-                               "pmax_mw": ft.PMAX_MW, "weather": weather,
-                               "vintage_rows": 0 if vintages is None else int(len(vintages))}}
+    }, gate, "candidate", parent)
 
 
 def start(ftype: str, params: dict) -> str:
@@ -402,8 +445,10 @@ def start(ftype: str, params: dict) -> str:
         params["lookback"] = int(champ["lookback_steps"]) if champ else ft.LOOKBACK
     if params["lookback"] not in (0, ft.LOOKBACK):
         raise ValueError(f"lookback chỉ nhận 0 (chỉ thời tiết) hoặc {ft.LOOKBACK}")
-    if params.get("dataset_version") and db.dataset_version(params["dataset_version"]) is None:
-        raise ValueError(f"Không có phiên bản dữ liệu {params['dataset_version']}")
+    if params.get("dataset_version"):
+        ds = db.dataset_version(params["dataset_version"])
+        if ds is None or ds.get("kind") != "snapshot":
+            raise ValueError(f"Không có phiên bản dữ liệu huấn luyện {params['dataset_version']}")
     need = int(params.get("min_new_days") or 0)
     data_to = champ and champ.get("data_to")
     if need and data_to is not None and not pd.isna(data_to):
@@ -413,9 +458,12 @@ def start(ftype: str, params: dict) -> str:
             raise NoNewData(f"Chưa đủ {need} ngày dữ liệu mới sau dữ liệu của champion "
                             f"({ft.to_local_naive(since):%d/%m/%Y}); mới nhất "
                             f"{'—' if latest is None else f'{ft.to_local_naive(latest):%d/%m/%Y %H:%M}'}")
+    if params.get("result", "candidate") not in ("experiment", "candidate"):
+        raise ValueError("result: experiment | candidate")
+    if db.active_job(ftype) and params.get("trigger") not in (None, "manual"):
+        raise NoNewData(f"Đang có lượt huấn luyện {ftype} chờ hoặc đang chạy")
     job_id = str(uuid.uuid4())
-    db.create_job(job_id, ftype, params)
-    threading.Thread(target=run, args=(job_id, ftype, params), daemon=True).start()
+    db.create_job(job_id, ftype, params)  # the trainer worker picks it up
     return job_id
 
 

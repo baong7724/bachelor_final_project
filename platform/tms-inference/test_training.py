@@ -8,6 +8,7 @@ import pandas as pd
 import pytest
 from sklearn.ensemble import ExtraTreesRegressor
 
+import datasets
 import features as ft
 import training
 from adapters import champion
@@ -51,24 +52,63 @@ def test_anchored_products_train_weather_only(monkeypatch):
         training.start("D1", {"lookback": 48})
 
 
-def test_training_on_a_dataset_version_reads_the_data_as_it_was(monkeypatch, tmp_path):
+def _fake_db(monkeypatch, tmp_path, records):
+    """In-memory dataset_versions + model_versions over `records` as the live table."""
     from adapters import db
     monkeypatch.setattr(champion, "REGISTRY_DIR", tmp_path)
-    records = _records("2025-03-01", "2025-05-31")
-    seen = {}
+    store: dict = {}
     def load(ts_from=None, ts_to=None, ingested_before=None):
-        seen.update(ts_to=ts_to, ingested_before=ingested_before)
-        return records[pd.to_datetime(records["timestamp"]) <= ts_to].reset_index(drop=True)
-    cut = pd.Timestamp("2025-05-15T12:00:00Z")
-    monkeypatch.setattr(db, "dataset_version", lambda v: {"version": v, "row_to": cut, "created_at": cut + pd.Timedelta(hours=1)})
+        t = pd.to_datetime(records["timestamp"])
+        return records[(t >= ts_from) & (t <= ts_to)].reset_index(drop=True)
     monkeypatch.setattr(db, "load_measurements", load)
-    monkeypatch.setattr(db, "insert_dataset_version", lambda row: None)
+    monkeypatch.setattr(db, "insert_snapshot", lambda row: store.update({row["version"]: {**row, "kind": "snapshot", "dvc_hash": row["hash"]}}))
+    monkeypatch.setattr(db, "dataset_version", store.get)
+    monkeypatch.setattr(db, "observed_bounds", lambda: (pd.Timestamp(records["timestamp"].min()), pd.Timestamp(records["timestamp"].max())))
+    monkeypatch.setattr(db, "models_on_dataset", lambda v: 0)
+    monkeypatch.setattr(db, "delete_snapshot", store.pop)
+    monkeypatch.setattr(db, "model", lambda v: {"train_to": pd.Timestamp("2025-05-30T00:00:00Z")})
+    monkeypatch.setattr(db, "count_stage", lambda t, s: 0)
+    monkeypatch.setattr(db, "pipeline_settings", lambda: {})
+    return store
+
+
+def test_training_reads_the_frozen_dataset_not_the_live_table(monkeypatch, tmp_path):
+    from adapters import db
+    records = _records("2025-03-01", "2025-05-31")
+    _fake_db(monkeypatch, tmp_path, records)
+    ds = datasets.create("Xuân 2025", "", "2025-03-01", "2025-05-20", [{"from": "2025-04-10", "to": "2025-04-12"}])
+    assert ds["stats"]["days_excluded"] == 3 and ds["stats"]["days_with_data"] == 81 - 3
+    records["p_thuc_phat_mw"] = 0.0  # the plant re-sends everything afterwards: the version must not move
     saved: dict = {}
     monkeypatch.setattr(db, "insert_model_version", saved.update)
     monkeypatch.setattr(training, "_champion", lambda ftype: (None, None))
-    training._train("D", {"weather_source": "oracle", "holdout_days": 20, "lookback": 48, "n_estimators": 5, "dataset_version": "ds-x"})
-    assert seen["ts_to"] == cut and seen["ingested_before"] == cut + pd.Timedelta(hours=1)
-    assert pd.Timestamp(saved["holdout_to"]) <= cut and "ds-x" in saved["notes"]
+    training._train("D", {"weather_source": "oracle", "holdout_days": 20, "lookback": 48, "n_estimators": 5,
+                          "dataset_version": ds["version"]})
+    assert saved["dataset_version"] == ds["version"] and "Xuân 2025" in saved["notes"]
+    assert pd.Timestamp(saved["holdout_to"]) <= pd.Timestamp("2025-05-21T00:00:00+07:00")
+    assert saved["metrics"]["mape_daytime"] > 1  # learned real output, not the zeroed live table
+
+
+def test_excluded_days_remove_every_sample_that_touches_them():
+    df = ft.prepare_from_records(_records("2025-05-01", "2025-05-20"))
+    fut = training.future_blocks(df, 8, None)
+    gone = {pd.Timestamp("2025-05-10").date()}
+    _, _, origins, _, _ = training.samples_for(df, 8, fut, 48, ft.FUTURE_COLS, gone)
+    _, _, every, _, _ = training.samples_for(df, 8, fut, 48, ft.FUTURE_COLS)
+    lost = every[~every.isin(origins)]
+    assert len(lost) and not origins.normalize().isin([pd.Timestamp("2025-05-10")]).any()
+    assert not ((origins >= pd.Timestamp("2025-05-10 06:00")) & (origins < pd.Timestamp("2025-05-11 23:30"))).any()  # 24 h history
+    assert lost.max() < pd.Timestamp("2025-05-12") and lost.min() >= pd.Timestamp("2025-05-09 20:00")  # targets 4 h ahead
+
+
+def test_tampered_dataset_file_is_refused(monkeypatch, tmp_path):
+    import gzip
+    _fake_db(monkeypatch, tmp_path, _records("2025-05-01", "2025-05-05"))
+    ds = datasets.create("Năm ngày", "", "2025-05-01", "2025-05-05")
+    with gzip.open(ds["path"], "ab") as f:
+        f.write(b"2025-05-06T05:00:00Z,40\n")
+    with pytest.raises(ValueError, match="sha256"):
+        datasets.load(ds["version"])
 
 
 def test_check_artifact_contract():
@@ -106,8 +146,7 @@ def test_retrain_clones_champion_and_upload_is_graded_after_train_to(monkeypatch
     tiny = ExtraTreesRegressor(n_estimators=3, min_samples_leaf=7, random_state=1).fit(x[:500], y[:500])
     champ = {"model": tiny, "configuration": {"horizon_steps": 8, "lookback_steps": 48}}
     saved: dict = {}
-    monkeypatch.setattr(db, "load_measurements", lambda *a: records)
-    monkeypatch.setattr(db, "insert_dataset_version", lambda row: None)
+    _fake_db(monkeypatch, tmp_path, records)
     monkeypatch.setattr(db, "insert_model_version", saved.update)
     monkeypatch.setattr(db, "promote", lambda *a, **k: saved.update(promoted=True))
     monkeypatch.setattr(training, "_champion", lambda ftype: ("mv-champ", champ))
@@ -116,6 +155,9 @@ def test_retrain_clones_champion_and_upload_is_graded_after_train_to(monkeypatch
     model = joblib.load(saved["artifact_path"])["model"]
     assert model.n_estimators == 3 and model.min_samples_leaf == 7
     assert saved["parent_version"] == "mv-champ" and saved["metrics"]["champion_same_holdout"]
+    assert saved["metrics"]["champion_saw_holdout"] is True  # champion trained to 30/05, holdout is May
+    assert saved["dataset_version"].startswith("ds-")  # a scheduled retrain still records its data version
+    assert saved["stage"] in ("shadow", "rejected") and "promoted" not in saved  # the offline gate never promotes
 
     path = tmp_path / "up.joblib"
     train_to = "2025-05-01T00:00:00+07:00"

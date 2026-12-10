@@ -25,8 +25,8 @@ export function tableReducer(s: TableState, a: Action): TableState {
     case "SET_PAGE_SIZE":
       return { ...s, pageSize: a.size, page: 1 };
     case "SET_SORT":
-      if (s.sortKey === a.key) return { ...s, sortDir: s.sortDir === "asc" ? "desc" : "asc" };
-      return { ...s, sortKey: a.key, sortDir: "asc" as SortDir };
+      if (s.sortKey === a.key) return { ...s, page: 1, sortDir: s.sortDir === "asc" ? "desc" : "asc" };
+      return { ...s, page: 1, sortKey: a.key, sortDir: "asc" as SortDir };
     case "SET_SEARCH":
       return { ...s, search: a.search, page: 1 };
     case "RESET":

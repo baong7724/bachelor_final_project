@@ -1,6 +1,7 @@
 "use client";
 import * as React from "react";
-import { Database, Download } from "lucide-react";
+import Link from "next/link";
+import { CalendarRange, Database, Download } from "lucide-react";
 import { useMeasurements, useBounds, type Measurement } from "@/lib/queries";
 import { PageTitle, Card, CardBody, CardHeader, Button, Badge, Alert, EmptyState, Skeleton } from "@/lib/ui";
 import { TimeSeriesChart, SERIES } from "@/components/Chart";
@@ -82,6 +83,9 @@ export default function DuLieu() {
         <DateRangePicker from={range.from} to={range.to} onChange={setRange} />
         <Button onClick={() => { setApplied({ ...range }); setRange({ ...range }); dispatch({ type: "SET_PAGE", page: 1 }); }} loading={q.isFetching}>Tải dữ liệu</Button>
         {sorted.length > 0 && <Button variant="outline" onClick={exportCsv}><Download className="h-4 w-4" /> CSV</Button>}
+        {applied && <Link href={`/mo-hinh?tab=du-lieu&from=${applied.from}&to=${applied.to}`}
+          className="inline-flex h-10 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-fg-muted hover:bg-surface-2 hover:text-fg">
+          <CalendarRange className="h-4 w-4" />Dùng khoảng này để huấn luyện</Link>}
         <span className="hidden text-xs leading-10 text-fg-subtle sm:inline">Hiển thị giờ Việt Nam (UTC+7)</span>
       </FilterBar>
       {(bounds.data?.from || bounds.data?.to) && (

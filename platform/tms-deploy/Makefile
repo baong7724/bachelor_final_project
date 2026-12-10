@@ -17,7 +17,7 @@ migrate:
 	  psql "$${TMS_PG_DSN:-postgresql://tms:tms@localhost:5432/tms}" -v pmax=40 -f db/migrations/0004_schedules_shadow.sql
 	docker compose exec -T postgres psql -U $${TMS_PG_USER:-tms} -d $${TMS_PG_DB:-tms} -f - < db/migrations/0005_curtailment.sql || \
 	  psql "$${TMS_PG_DSN:-postgresql://tms:tms@localhost:5432/tms}" -f db/migrations/0005_curtailment.sql
-	for m in 0006_intake 0007_products 0008_reports; do \
+	for m in 0006_intake 0007_products 0008_reports 0009_report_quality 0010_datasets 0011_lifecycle; do \
 	  docker compose exec -T postgres psql -v ON_ERROR_STOP=1 -U $${TMS_PG_USER:-tms} -d $${TMS_PG_DB:-tms} -f - < db/migrations/$$m.sql || \
 	    psql "$${TMS_PG_DSN:-postgresql://tms:tms@localhost:5432/tms}" -v ON_ERROR_STOP=1 -f db/migrations/$$m.sql || exit 1; \
 	done
@@ -92,6 +92,7 @@ update: images
 	  echo ">> updating $(STACK)_$$s"; \
 	  docker service update --image tms/$$s:latest --force $(STACK)_$$s || \
 	    echo "!! $(STACK)_$$s not running — run 'make deploy' first"; \
+	  if [ $$s = inference ]; then docker service update --image tms/inference:latest --force $(STACK)_trainer || true; fi; \
 	done
 
 # --- Production server (only these targets touch it) ---
@@ -102,11 +103,13 @@ SERVER_SVCS ?= ingestion inference forecast reporting gateway simulator
 server-sync:
 	rsync -az --exclude node_modules --exclude .next --exclude .vercel --exclude tsconfig.tsbuildinfo \
 	  --exclude __pycache__ --exclude .pytest_cache --exclude tms-deploy/.env $(ROOT)/platform $(ROOT)/solarpower $(SERVER):$(ROOT)/
+	rsync -azR $(ROOT)/./SolarPower/dataset/processed_nha_may/plant_power_30p.csv $(SERVER):$(ROOT)/
 
 server-deploy: server-sync
 	ssh $(SERVER) 'cd $(ROOT)/platform/tms-deploy && docker compose build $(if $(SVC),$(SVC),$(SERVER_SVCS)) && \
 	  set -a && . ./.env && set +a && docker stack deploy -c docker-stack.yml $(STACK) && \
-	  for s in $(if $(SVC),$(SVC),$(SERVER_SVCS)); do docker service update -d --image tms/$$s:latest --force $(STACK)_$$s; done'
+	  for s in $(if $(SVC),$(SVC),$(SERVER_SVCS)); do docker service update -d --image tms/$$s:latest --force $(STACK)_$$s; \
+	    if [ $$s = inference ]; then docker service update -d --image tms/inference:latest --force $(STACK)_trainer; fi; done'
 
 web-deploy:
 	cd ../tms-web && vercel deploy --prod --yes --build-env API_PROXY_ORIGIN=http://$(lastword $(subst @, ,$(SERVER))):8080 --build-env NEXT_PUBLIC_API_BASE_URL=/

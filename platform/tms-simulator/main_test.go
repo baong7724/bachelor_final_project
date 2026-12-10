@@ -64,3 +64,39 @@ func TestPowerFollowsIrradianceAndIsDeterministic(t *testing.T) {
 		t.Fatal("night is zero")
 	}
 }
+
+func TestPowerPrefersPlantMeasurement(t *testing.T) {
+	var lib []Analog
+	for i := 0; i < 50; i++ {
+		lib = append(lib, Analog{cz: 0.9, ghi: float64(i * 20), gti: float64(i * 20), temp: 30, cloud: 20, p: float64(i) * 0.7})
+	}
+	noon := time.Date(2026, 6, 1, 12, 0, 0, 0, ict)
+	known := time.Date(2025, 1, 6, 11, 30, 0, 0, ict)
+	f := &Feeder{pmax: 40, plant: &Plant{p: map[int64]float64{noon.Unix(): 23.39, known.Unix(): 37.75}},
+		flags: map[string]float64{"2025-01-06 11:30": 1}}
+	f.synth.Store(NewSynth(lib, 40))
+	w := Wx{GHI: 800, GTI: 820, Temp: 30, Cloud: 10}
+	if p, flag, src := f.Power(noon, w); p != 23.39 || flag != nil || src != "real" {
+		t.Fatalf("measured period: %v %v %v (undeclared curtailment must stay NULL)", p, flag, src)
+	}
+	if _, flag, _ := f.Power(known, w); flag != 1 {
+		t.Fatalf("declared Remote flag lost: %v", flag)
+	}
+	if _, flag, src := f.Power(noon.Add(slot), w); src != "synthetic" || flag == nil {
+		t.Fatalf("unmeasured period must be synthesised with a flag: %v %v", flag, src)
+	}
+	r, _ := f.row(noon, w, nil)
+	if _, has := r[curtailCol]; has {
+		t.Fatal("row must omit the curtailment column when the plant did not declare it")
+	}
+}
+
+func TestAnalogsSkipNightAndCurtailed(t *testing.T) {
+	day := time.Date(2025, 1, 6, 11, 30, 0, 0, ict)
+	pl := &Plant{p: map[int64]float64{day.Unix(): 37, day.Add(slot).Unix(): 31, day.Add(11 * time.Hour).Unix(): 0}}
+	wx := map[int64]Wx{day.Unix(): {GHI: 870}, day.Add(slot).Unix(): {GHI: 860}, day.Add(11 * time.Hour).Unix(): {}}
+	lib := pl.Analogs(wx, map[string]float64{"2025-01-06 11:30": 1})
+	if len(lib) != 1 || lib[0].p != 31 {
+		t.Fatalf("analogs %+v", lib)
+	}
+}

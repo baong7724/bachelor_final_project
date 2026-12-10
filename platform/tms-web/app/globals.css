@@ -155,3 +155,9 @@ select:focus-visible, textarea:focus-visible, [tabindex]:focus-visible,
   background: linear-gradient(90deg, transparent, var(--surface-3), transparent);
   transform: translateX(-100%); animation: shimmer 1.4s infinite;
 }
+
+/* Data calendar (Mô hình → Dữ liệu huấn luyện): a day left out of a training data version. */
+.cal-excluded {
+  background: repeating-linear-gradient(135deg, var(--danger) 0 1.5px, transparent 1.5px 4px);
+  outline: 1px solid color-mix(in oklab, var(--danger) 55%, transparent); outline-offset: -1px;
+}

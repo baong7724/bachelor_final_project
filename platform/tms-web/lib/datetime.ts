@@ -137,6 +137,30 @@ export function setRangeEnd(r: { from: string; to: string }, end: "from" | "to",
   return end === "from" ? { from: v, to: r.to && r.to < v ? v : r.to } : { from: r.from && r.from > v ? v : r.from, to: v };
 }
 
+/** Khoảng nhanh tính lùi từ `end` (yyyy-MM-dd). */
+export const RANGE_PRESETS = [
+  { key: "7d", label: "7 ngày" },
+  { key: "30d", label: "30 ngày" },
+  { key: "month", label: "Tháng này" },
+  { key: "prev", label: "Tháng trước" },
+] as const;
+export function rangePreset(key: (typeof RANGE_PRESETS)[number]["key"], end: string): { from: string; to: string } {
+  const first = `${end.slice(0, 8)}01`;
+  if (key === "month") return { from: first, to: end };
+  if (key === "prev") return { from: `${addDaysISO(first, -1).slice(0, 8)}01`, to: addDaysISO(first, -1) };
+  return { from: addDaysISO(end, key === "7d" ? -6 : -29), to: end };
+}
+
+/** Nới khoảng ra trọn tuần (thứ Hai–Chủ nhật) hoặc trọn tháng, để kỳ đầu/cuối không bị cắt. */
+export function snapRange(r: { from: string; to: string }, unit: "week" | "month"): { from: string; to: string } {
+  if (unit === "month") {
+    const next = addDaysISO(`${r.to.slice(0, 8)}01`, 32).slice(0, 8) + "01";
+    return { from: `${r.from.slice(0, 8)}01`, to: addDaysISO(next, -1) };
+  }
+  const dow = (iso: string) => (new Date(`${iso}T00:00:00Z`).getUTCDay() + 6) % 7; // T2 = 0
+  return { from: addDaysISO(r.from, -dow(r.from)), to: addDaysISO(r.to, 6 - dow(r.to)) };
+}
+
 /** Khoảng mặc định cho filter: 7 ngày gần nhất */
 export function defaultRangeISO(): { from: string; to: string } {
   const to = todayISO();

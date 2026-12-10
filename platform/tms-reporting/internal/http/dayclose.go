@@ -25,6 +25,10 @@ func (h *Handler) CloseDay(ctx context.Context, day time.Time) (int, error) {
 		return 0, err
 	}
 	completeness := math.Min(1, float64(observed)/pg.SlotsPerDay)
+	expected, err := h.Store.ExpectedDaytime(ctx, day)
+	if err != nil {
+		return 0, err
+	}
 	status, err := h.Store.Status(ctx, day, end, h.PmaxMW)
 	if err != nil {
 		return 0, err
@@ -41,10 +45,20 @@ func (h *Handler) CloseDay(ctx context.Context, day time.Time) (int, error) {
 			return written, err
 		}
 		if len(pts) == 0 {
-			continue
+			by := end
+			if cutoff != nil {
+				by = *cutoff
+			}
+			live, err := h.Store.IssuedBefore(ctx, ftype, by)
+			if err != nil {
+				return written, err
+			}
+			if expected == 0 || !live {
+				continue
+			}
 		}
 		g := Grade(pts, h.PmaxMW, h.threshold(ftype))
-		d, err := h.report(ctx, date, ftype, pts, g, completeness, actualMWh)
+		d, err := h.report(ctx, date, ftype, pts, g, completeness, expected, actualMWh)
 		if err != nil {
 			return written, err
 		}
@@ -69,13 +83,34 @@ func (h *Handler) CloseDay(ctx context.Context, day time.Time) (int, error) {
 	return written, nil
 }
 
-func (h *Handler) report(ctx context.Context, date, ftype string, pts []pg.Point, g Graded, completeness float64, actualMWh *float64) (pg.DailyReport, error) {
+// Coverage is the share of expected daytime slots the official forecast was graded on
+// (curtailed slots count as covered: they had a forecast, QĐ67 just excludes them).
+func Coverage(g Graded, expected int) float64 {
+	if expected == 0 {
+		return 1
+	}
+	return math.Min(1, float64(g.N+g.NCurtail)/float64(expected))
+}
+
+// DayStatus: provisional while actuals are missing, incomplete when the official
+// forecast missed slots (recorded, never final), final otherwise.
+func DayStatus(completeness, coverage float64) string {
+	switch {
+	case completeness < FinalCompleteness:
+		return "provisional"
+	case coverage < FinalCompleteness:
+		return "incomplete"
+	}
+	return "final"
+}
+
+func (h *Handler) report(ctx context.Context, date, ftype string, pts []pg.Point, g Graded, completeness float64, expected int, actualMWh *float64) (pg.DailyReport, error) {
 	var energy float64
 	models, runs, fallback := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, p := range pts {
 		energy += p.PPredMW * 0.5
 		models[p.ModelVersion], runs[p.RunID] = true, true
-		if p.Fallback {
+		if p.Fallback && !PreData(ftype, p.IssuedAt) {
 			fallback[p.RunID] = true
 		}
 	}
@@ -84,18 +119,15 @@ func (h *Handler) report(ctx context.Context, date, ftype string, pts []pg.Point
 		return pg.DailyReport{}, err
 	}
 	detail, _ := json.Marshal(map[string]any{"rows": g.Rows, "runs": lineage})
-	status := "provisional"
-	if completeness >= FinalCompleteness {
-		status = "final"
-	}
-	var sum *float64
+	status := DayStatus(completeness, Coverage(g, expected))
+	var sum, sumErr *float64
 	if g.N > 0 {
-		sum = &g.SumAPE
+		sum, sumErr = &g.SumAPE, &g.SumErr
 	}
 	return pg.DailyReport{ReportDate: date, ForecastType: ftype, Status: status, Completeness: completeness,
 		NForecast: g.NForecast, NPoints: g.N, NCurtailed: g.NCurtail, SumAPE: sum, MAPE: g.MAPE, Threshold: g.Threshold,
 		Pass: g.Pass, EnergyPredMWh: &energy, EnergyActualMWh: actualMWh, ModelVersions: sortedKeys(models),
-		FallbackSlots: len(fallback), Detail: detail}, nil
+		FallbackSlots: len(fallback), Detail: detail, NExpected: &expected, SumErr: sumErr, MaxAPE: g.MaxAPE, MaxAPETS: g.MaxAPETS}, nil
 }
 
 func changed(a, b pg.DailyReport) bool {
@@ -103,7 +135,8 @@ func changed(a, b pg.DailyReport) bool {
 		return (x == nil) == (y == nil) && (x == nil || math.Abs(*x-*y) < 1e-6)
 	}
 	return !near(a.MAPE, b.MAPE) || math.Abs(a.Completeness-b.Completeness) > 1e-6 || a.NPoints != b.NPoints ||
-		a.NForecast != b.NForecast || a.Status != b.Status
+		a.NForecast != b.NForecast || a.Status != b.Status || a.FallbackSlots != b.FallbackSlots ||
+		a.NExpected == nil || b.NExpected == nil || *a.NExpected != *b.NExpected
 }
 
 // scoreModels grades each model with official or shadow runs for the day on exactly the
@@ -151,6 +184,19 @@ func (h *Handler) Sweep(ctx context.Context, now time.Time, days int) (int, erro
 		h.closedAt = map[string]time.Time{}
 	}
 	total := 0
+	// Reports from before coverage was stored are re-closed once, whatever their age.
+	unscored, err := h.Store.Unscored(ctx)
+	if err != nil {
+		return 0, err
+	}
+	for _, date := range unscored {
+		day, _ := time.ParseInLocation("2006-01-02", date, SiteTZ)
+		n, err := h.CloseDay(ctx, day)
+		total += n
+		if err != nil {
+			return total, err
+		}
+	}
 	for i := 1; i <= days; i++ {
 		day := today.AddDate(0, 0, -i)
 		date := day.Format("2006-01-02")

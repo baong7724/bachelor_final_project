@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, ChevronDown, Sear
 import { cn } from "@/lib/utils";
 import { Card, Field } from "@/lib/ui";
 import { DatePicker } from "@/components/DatePicker";
+import { RANGE_PRESETS, rangePreset, setRangeEnd } from "@/lib/datetime";
 
 // ── Types ───────────────────────────────────────────────────────────────────
 export type Column<T=unknown> = {
@@ -193,14 +194,32 @@ export function SearchInput({ value, onChange, placeholder = "Tìm kiếm…" }:
 }
 
 // ── Date range picker (ISO values, dd/MM/yyyy display) ─────────────────────
-export function DateRangePicker({ from, to, onChange }: {
+/** Keeps from ≤ to (editing one end drags the other); `end` adds quick ranges counted back from it. */
+export function DateRangePicker({ from, to, onChange, end }: {
   from: string; to: string;
   onChange: (v: { from: string; to: string }) => void;
+  end?: string;
 }) {
+  const r = { from, to };
   return (
     <>
-      <Field label="Từ ngày"><DatePicker value={from} onChange={(v) => onChange({ from: v, to })} /></Field>
-      <Field label="Đến ngày"><DatePicker value={to} onChange={(v) => onChange({ from, to: v })} /></Field>
+      <Field label="Từ ngày"><DatePicker value={from} highlight={r} onChange={(v) => onChange(setRangeEnd(r, "from", v))} /></Field>
+      <Field label="Đến ngày"><DatePicker value={to} highlight={r} onChange={(v) => onChange(setRangeEnd(r, "to", v))} /></Field>
+      {end && (
+        <div role="group" aria-label="Khoảng nhanh" className="flex h-10 items-center gap-1">
+          {RANGE_PRESETS.map((p) => {
+            const v = rangePreset(p.key, end);
+            const on = v.from === from && v.to === to;
+            return (
+              <button key={p.key} type="button" aria-pressed={on} onClick={() => onChange(v)}
+                className={cn("h-8 rounded-md px-2.5 text-xs font-medium transition-colors",
+                  on ? "bg-brand-weak text-brand-strong" : "text-fg-muted hover:bg-surface-2 hover:text-fg")}>
+                {p.label}
+              </button>
+            );
+          })}
+        </div>
+      )}
     </>
   );
 }

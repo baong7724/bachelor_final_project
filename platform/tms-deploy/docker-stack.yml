@@ -73,6 +73,36 @@ services:
       restart_policy:
         condition: any
         delay: 5s
+  # P4: training jobs, online gate and retrain triggers in their own process (python worker.py):
+  # a long fit never slows /predict. Same image, same registry volume.
+  trainer:
+    image: tms/inference:latest
+    command: ["python", "worker.py"]
+    environment:
+      TMS_PG_DSN: postgresql://${TMS_PG_USER:-tms}:${TMS_PG_PASSWORD:-tms}@postgres:5432/${TMS_PG_DB:-tms}
+      TMS_NATS_URL: nats://nats:4222
+      TMS_MODELS_DIR: /models
+      TMS_REGISTRY_DIR: /registry           # challengers written by training jobs
+      TMS_SITE_TIMEZONE: ${TMS_SITE_TIMEZONE:-Asia/Ho_Chi_Minh}
+      TMS_SITE_LAT: ${TMS_SITE_LAT:-11.8652}
+      TMS_SITE_LON: ${TMS_SITE_LON:-107.0174}
+      TMS_PV_TILT: ${TMS_PV_TILT:-10}
+      TMS_PV_AZIMUTH: ${TMS_PV_AZIMUTH:-0}
+      TMS_MAPE_INTRADAY: ${TMS_MAPE_INTRADAY:-11.5}
+      TMS_MAPE_AHEAD: ${TMS_MAPE_AHEAD:-15}
+      TMS_CODE_COMMIT: ${TMS_CODE_COMMIT:-unknown}
+      TMS_PROMOTE_MARGIN: ${TMS_PROMOTE_MARGIN:-0.1}
+      TMS_WEATHER_PROVIDER: ${TMS_WEATHER_PROVIDER:-openmeteo}  # demo = Open-Meteo archive shifted by TMS_DEMO_SHIFT_DAYS
+      TMS_DEMO_SHIFT_DAYS: ${TMS_DEMO_SHIFT_DAYS:-0}
+      TMS_GATE_EVERY_S: ${TMS_GATE_EVERY_S:-600}        # online gate + automatic promotion
+      TMS_TRIGGER_EVERY_S: ${TMS_TRIGGER_EVERY_S:-3600} # MAPE / drift retrain triggers
+    volumes: ["/home/baonguyen-ctr/Documents/datn/solarpower:/app/solarpower:ro", "/home/baonguyen-ctr/Documents/datn/solarpower/models:/models:ro", "modelregistry:/registry"]
+    deploy:
+      replicas: 1   # one trainer: jobs run one at a time (claim is SKIP LOCKED, safe to scale later)
+      resources: { limits: { memory: 2G } }
+      restart_policy:
+        condition: any
+        delay: 5s
   forecast:
     image: tms/forecast:latest
     build: { context: .., dockerfile: tms-forecast/Dockerfile }
@@ -114,6 +144,7 @@ services:
       TMS_SIM_DATA_DIR: /data
       TMS_INGESTION_URL: http://ingestion:8081
       TMS_SIM_FLAG_DIR: /flags
+      TMS_SIM_PLANT_CSV: /plant/plant_power_30p.csv  # measured output 04/2024-12/2026 (scripts/build_plant_power.py); later periods synthesised
       TMS_FEED_API_KEY: ${TMS_FEED_API_KEY:-}      # empty = feeder idle; create with `make api-key NAME=demo-feeder`
       TMS_FEED_HISTORY_DAYS: ${TMS_FEED_HISTORY_DAYS:-365}  # days onboarded when the platform has nothing from the feeder
       TMS_PMAX_MW: ${TMS_PMAX_MW:-40}
@@ -123,7 +154,7 @@ services:
       TMS_PV_AZIMUTH: ${TMS_PV_AZIMUTH:-0}
       PORT: "8090"
     ports: [{ target: 8090, published: 8090, mode: host }]
-    volumes: ["/home/baonguyen-ctr/Documents/datn/solarpower/data:/data:ro", "/home/baonguyen-ctr/Documents/datn/SolarPower/dataset/power_with_weather:/flags:ro"]
+    volumes: ["/home/baonguyen-ctr/Documents/datn/solarpower/data:/data:ro", "/home/baonguyen-ctr/Documents/datn/SolarPower/dataset/power_with_weather:/flags:ro", "/home/baonguyen-ctr/Documents/datn/SolarPower/dataset/processed_nha_may:/plant:ro"]
     deploy:
       replicas: 1
       restart_policy:

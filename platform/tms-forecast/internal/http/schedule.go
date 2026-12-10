@@ -73,7 +73,9 @@ func (h *Handler) execute(ctx context.Context, c pg.Schedule, now time.Time) (st
 		}
 		return "succeeded", "Đã cập nhật bản tin thời tiết mới nhất"
 	case "retrain":
-		body := map[string]any{"type": ftype, "weather_source": h.Weather}
+		// Weekly retrain trigger (P5): the result is a candidate; the trainer's offline gate
+		// puts it in shadow and the online gate decides promotion. auto_promote is ignored.
+		body := map[string]any{"type": ftype, "weather_source": h.Weather, "trigger": "schedule", "result": "candidate"}
 		for k, v := range c.Params {
 			body[k] = v
 		}

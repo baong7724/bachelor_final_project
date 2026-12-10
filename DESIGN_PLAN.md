@@ -23,6 +23,7 @@
 | Which model forecasts | The one the user picks | Every active model, on every scheduled issue. The champion's run is the official one |
 | Reports | Computed at query time from "latest run" | Official runs only, frozen per day, revised when late data arrives |
 | Training data | Whatever is in `measurements` | A named training-data policy (window, filters) frozen into a snapshot per job |
+| Demo feed | Replayed Solcast analogs only | Real plant output for its own period (SCADA 2024-04 → 2026-12, `plant_power_30p.csv`); kNN analogs on measured output + Open-Meteo outside it; curtailment flag sent only when the plant declares it |
 | Promotion | Offline holdout comparison | Offline gate → shadow period → online gate → automatic promotion |
 | Data source assumption | Fixed CSV files | Continuous push via a versioned, plant-agnostic API contract |
 | Stack described | NATS + MLflow + DVC + Prefect + MinIO + Redis | What is actually built: PostgreSQL/TimescaleDB registry + file artifact volume + in-service scheduler, NATS for domain events |
@@ -331,6 +332,10 @@ CREATE TABLE model_daily_scores (
   PRIMARY KEY (score_date, model_version, forecast_type)
 );
 
+-- As built (0010_datasets.sql): frozen training data is a `dataset_versions` row with
+-- kind = 'snapshot' — user-chosen name, spec {from, to, exclude} in local days, stats, path
+-- /registry/datasets/<v>.csv.gz, dvc_hash = sha256 — and model_versions.dataset_version points at it.
+-- The table below is the original sketch and was not created.
 -- Frozen training data.
 CREATE TABLE training_snapshots (
   id          UUID PRIMARY KEY,

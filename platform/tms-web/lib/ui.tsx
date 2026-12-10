@@ -172,6 +172,14 @@ export function TabTrigger({ className, ...p }: React.ComponentProps<typeof Tabs
   );
 }
 export const TabContent = TabsPrimitive.Content;
+/** A tab panel that keeps its state (filters, open details, scroll) while another tab is shown. */
+export function KeptTabContent({ value, active, className, children }: { value: string; active: boolean; className?: string; children: React.ReactNode }) {
+  return (
+    <TabsPrimitive.Content value={value} forceMount className={cn("data-[state=inactive]:hidden", className)}>
+      <React.Activity mode={active ? "visible" : "hidden"}>{children}</React.Activity>
+    </TabsPrimitive.Content>
+  );
+}
 
 // ── Tooltip (radix) ───────────────────────────────────────────────────────────
 export function Tip({ label, children }: { label: string; children: React.ReactNode }) {

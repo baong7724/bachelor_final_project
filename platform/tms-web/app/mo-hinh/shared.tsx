@@ -11,7 +11,7 @@ export const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e
 export const STAGE = {
   champion: { tone: "ok", label: "mô hình chính" },
   shadow: { tone: "accent", label: "chạy song song" },
-  candidate: { tone: "default", label: "ứng viên" },
+  candidate: { tone: "default", label: "chờ chạy song song" },
   experiment: { tone: "default", label: "thử nghiệm" },
   retired: { tone: "default", label: "lưu trữ" },
   rejected: { tone: "danger", label: "bị loại" },
@@ -29,6 +29,10 @@ export const family = (m?: ModelVersion) => (m?.lookback_steps === 0 ? "chỉ th
 /** One plain sentence for what a training run decided, and why. */
 export function verdict(r: NonNullable<TrainingJob["result"]>) {
   if (r.promoted) return { tone: "ok", text: "Đã thay mô hình đang dùng" } as const;
+  if (r.stage === "experiment") return { tone: "default", text: "Lưu làm thử nghiệm: chưa phát hành, bạn quyết định có cho chạy song song không" } as const;
+  if (r.stage === "shadow") return { tone: "accent", text: "Qua cổng offline, đang chạy song song để cổng trực tuyến đánh giá" } as const;
+  if (r.stage === "candidate") return { tone: "accent", text: "Qua cổng offline, chờ chỗ chạy song song" } as const;
+  if (r.stage === "rejected") return { tone: "danger", text: `Bị loại: ${r.reject_reason ?? "không qua cổng offline"}` } as const;
   if (!r.threshold_pass) return { tone: "danger", text: "Không dùng: sai số vượt ngưỡng QĐ67" } as const;
   if (r.better_than_champion) return { tone: "accent", text: r.champion_mape_daytime == null ? "Đạt ngưỡng, chưa có kết quả đối chiếu" : "Tốt hơn mô hình chính lúc đánh giá" } as const;
   return { tone: "default", text: "Giữ mô hình cũ: không tốt hơn" } as const;

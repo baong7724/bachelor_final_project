@@ -39,13 +39,14 @@ type Measurement struct {
 	GHI          *float64  `json:"ghi"`
 	AirTemp      *float64  `json:"air_temp"`
 	CloudOpacity *float64  `json:"cloud_opacity"`
+	Curtailed    bool      `json:"curtailed"`
 	IsObserved   bool      `json:"is_observed"`
 	Source       string    `json:"source"`
 }
 
 // Measurements returns rows in [from,to]; one row per ts (newest ingest wins).
 func (s *Store) Measurements(ctx context.Context, from, to *time.Time) ([]Measurement, error) {
-	q := `SELECT DISTINCT ON (ts) ts, p_thuc_phat_mw, ghi, air_temp, cloud_opacity, is_observed, source
+	q := `SELECT DISTINCT ON (ts) ts, p_thuc_phat_mw, ghi, air_temp, cloud_opacity, coalesce(curtailed, false), is_observed, source
 	      FROM measurements WHERE resolution_min=30`
 	args := []any{}
 	if from != nil {
@@ -65,7 +66,7 @@ func (s *Store) Measurements(ctx context.Context, from, to *time.Time) ([]Measur
 	out := []Measurement{}
 	for rows.Next() {
 		var m Measurement
-		if err := rows.Scan(&m.TS, &m.P, &m.GHI, &m.AirTemp, &m.CloudOpacity, &m.IsObserved, &m.Source); err != nil {
+		if err := rows.Scan(&m.TS, &m.P, &m.GHI, &m.AirTemp, &m.CloudOpacity, &m.Curtailed, &m.IsObserved, &m.Source); err != nil {
 			return nil, err
 		}
 		out = append(out, m)
@@ -282,13 +283,21 @@ func (s *Store) rowsJSON(ctx context.Context, q string, args ...any) ([]json.Raw
 	return out, rows.Err()
 }
 
+// DatasetVersions lists the training data versions (kind 'snapshot', migration 0010), with
+// the models trained on each. Ingest batches are not data versions: see /ingest/jobs.
 func (s *Store) DatasetVersions(ctx context.Context) ([]json.RawMessage, error) {
-	return s.rowsJSON(ctx, `SELECT version, kind, source, row_from, row_to, row_count, rows_rejected, dvc_hash,
-	  feature_config, created_at FROM dataset_versions ORDER BY created_at DESC, row_to DESC NULLS LAST LIMIT 1000`)
+	return s.rowsJSON(ctx, `SELECT d.version, d.name, d.description, d.spec, d.stats, d.created_by, d.row_from, d.row_to,
+	  d.row_count, d.dvc_hash, d.created_at,
+	  coalesce((SELECT jsonb_agg(jsonb_build_object('version', m.version, 'forecast_type', m.forecast_type, 'stage', m.stage)
+	    ORDER BY m.created_at) FROM model_versions m WHERE m.dataset_version = d.version), '[]') AS models
+	  FROM dataset_versions d WHERE d.kind = 'snapshot' ORDER BY d.created_at DESC LIMIT 1000`)
 }
 
 func (s *Store) ModelVersions(ctx context.Context) ([]json.RawMessage, error) {
-	return s.rowsJSON(ctx, `SELECT version, algo, forecast_type, horizon_steps, stage, metrics, threshold_pass,
-	  dataset_version, weather_mode, train_from, train_to, holdout_from, holdout_to, parent_version,
-	  promoted_at, code_commit, notes, lookback_steps, issue_gap_minutes, created_at FROM model_versions ORDER BY created_at DESC LIMIT 200`)
+	return s.rowsJSON(ctx, `SELECT m.version, m.algo, m.forecast_type, m.horizon_steps, m.stage, m.metrics, m.threshold_pass,
+	  m.dataset_version, d.name AS dataset_name, d.spec AS dataset_spec, m.weather_mode, m.train_from, m.train_to,
+	  m.holdout_from, m.holdout_to, m.parent_version, m.promoted_at, m.code_commit, m.notes, m.lookback_steps,
+	  m.issue_gap_minutes, m.created_at
+	  FROM model_versions m LEFT JOIN dataset_versions d ON d.version = m.dataset_version
+	  ORDER BY m.created_at DESC LIMIT 200`)
 }

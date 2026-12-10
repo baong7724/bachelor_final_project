@@ -208,13 +208,14 @@ def load_oracle_frame(origin, horizon: int) -> tuple[pd.DataFrame, dict]:
 # ── Registry ─────────────────────────────────────────────────────────────────
 def champion(forecast_type: str) -> dict | None:
     df = _read("""SELECT version, artifact_path, coalesce(lookback_steps, 48) AS lookback_steps,
-      coalesce(holdout_to, train_to) AS data_to FROM model_versions
+      coalesce(holdout_to, train_to) AS data_to, weather_mode, dataset_version FROM model_versions
       WHERE forecast_type = %s AND stage = 'champion'""", [forecast_type])
     return None if df.empty else df.iloc[0].to_dict()
 
 
 def model(version: str) -> dict | None:
-    df = _read("SELECT version, forecast_type, stage, artifact_path FROM model_versions WHERE version = %s", [version])
+    df = _read("""SELECT version, forecast_type, stage, artifact_path, train_to, weather_mode, dataset_version,
+      lookback_steps FROM model_versions WHERE version = %s""", [version])
     return None if df.empty else df.iloc[0].to_dict()
 
 
@@ -228,24 +229,26 @@ def promote(version: str, actor: str = "system") -> dict:
         ftype, stage = row
         if stage == "champion":
             return {"version": version, "forecast_type": ftype, "previous": version}
-        cur.execute("""UPDATE model_versions SET stage = 'retired'
+        cur.execute("""UPDATE model_versions SET stage = 'retired', retired_at = now()
           WHERE forecast_type = %s AND stage = 'champion' RETURNING version""", [ftype])
         prev = cur.fetchone()
         cur.execute("UPDATE model_versions SET stage = 'champion', promoted_at = now() WHERE version = %s", [version])
-        detail = {"forecast_type": ftype, "previous": prev[0] if prev else None, "actor": actor}
+        detail = {"forecast_type": ftype, "previous": prev[0] if prev else None, "actor": actor, "from": stage}
         cur.execute("INSERT INTO audit_log (action, entity, detail) VALUES ('model.promote', %s, %s)",
                     [version, json.dumps(detail)])
     return {"version": version, **detail}
 
 
+# DESIGN_PLAN §3.5. The champion only changes via promote() (online gate, manual choice, rollback).
 _STAGE_FROM = {
     "shadow": ("experiment", "candidate", "retired"),
     "candidate": ("experiment", "shadow"),
     "retired": ("experiment", "candidate", "shadow", "rejected"),
+    "rejected": ("experiment", "candidate", "shadow"),
 }
 
 
-def set_stage(version: str, stage: str, actor: str = "system") -> dict:
+def set_stage(version: str, stage: str, actor: str = "system", reason: str | None = None) -> dict:
     """Lifecycle moves that are not promotions; the champion only changes via promote()."""
     allowed = _STAGE_FROM.get(stage)
     if not allowed:
@@ -257,33 +260,148 @@ def set_stage(version: str, stage: str, actor: str = "system") -> dict:
             raise ValueError(f"Không có model {version}")
         if row[0] not in allowed:
             raise ValueError(f"Model đang ở '{row[0]}', không chuyển được sang '{stage}'")
-        cur.execute("UPDATE model_versions SET stage = %s WHERE version = %s", [stage, version])
-        detail = {"from": row[0], "to": stage, "forecast_type": row[1], "actor": actor}
+        cur.execute("""UPDATE model_versions SET stage = %(s)s,
+          shadow_since = CASE WHEN %(s)s = 'shadow' THEN now() ELSE shadow_since END,
+          retired_at = CASE WHEN %(s)s = 'retired' THEN now() ELSE retired_at END,
+          reject_reason = CASE WHEN %(s)s = 'rejected' THEN %(r)s ELSE reject_reason END
+          WHERE version = %(v)s""", {"s": stage, "r": reason, "v": version})
+        detail = {"from": row[0], "to": stage, "forecast_type": row[1], "actor": actor, "reason": reason}
         cur.execute("INSERT INTO audit_log (action, entity, detail) VALUES ('model.stage', %s, %s)",
                     [version, json.dumps(detail)])
     return {"version": version, **detail}
 
 
 def dataset_version(version: str) -> dict | None:
-    df = _read("SELECT version, kind, row_to, created_at FROM dataset_versions WHERE version = %s", [version])
+    df = _read("""SELECT version, kind, name, spec, path, dvc_hash, row_from, row_to, created_at
+      FROM dataset_versions WHERE version = %s""", [version])
     return None if df.empty else df.iloc[0].to_dict()
 
 
-def insert_dataset_version(row: dict) -> None:
-    _exec("""INSERT INTO dataset_versions (version, dvc_hash, source, row_from, row_to, row_count, feature_config, kind)
-      VALUES (%(version)s, %(hash)s, %(source)s, %(row_from)s, %(row_to)s, %(row_count)s, %(feature_config)s, 'training_snapshot')
-      ON CONFLICT (version) DO NOTHING""", {**row, "feature_config": json.dumps(row["feature_config"])})
+def insert_snapshot(row: dict) -> None:
+    import psycopg
+    try:
+        _exec("""INSERT INTO dataset_versions (version, kind, dvc_hash, source, name, description, spec, stats, path,
+          created_by, row_from, row_to, row_count)
+          VALUES (%(version)s, 'snapshot', %(hash)s, 'db:measurements', %(name)s, %(description)s, %(spec)s, %(stats)s,
+          %(path)s, %(created_by)s, %(row_from)s, %(row_to)s, %(row_count)s)""",
+              {**row, "spec": json.dumps(row["spec"]), "stats": json.dumps(row["stats"])})
+    except psycopg.errors.UniqueViolation as e:
+        raise ValueError(f"Đã có phiên bản dữ liệu tên “{row['name']}”") from e
+
+
+def observed_bounds() -> tuple[pd.Timestamp | None, pd.Timestamp | None]:
+    df = _read("SELECT min(ts) AS lo, max(ts) AS hi FROM measurements WHERE is_observed")
+    lo, hi = df.iloc[0]["lo"], df.iloc[0]["hi"]
+    return (None, None) if lo is None or pd.isna(lo) else (pd.Timestamp(lo), pd.Timestamp(hi))
+
+
+def models_on_dataset(version: str) -> int:
+    return int(_read("SELECT count(*) AS n FROM model_versions WHERE dataset_version = %s", [version]).iloc[0]["n"])
+
+
+def delete_snapshot(version: str) -> None:
+    with _connect() as conn:
+        conn.execute("DELETE FROM dataset_versions WHERE version = %s AND kind = 'snapshot'", [version])
+        conn.execute("INSERT INTO audit_log (action, entity, detail) VALUES ('dataset.delete', %s, '{}')", [version])
 
 
 def insert_model_version(row: dict) -> None:
-    _exec("""INSERT INTO model_versions (version, artifact_path, algo, forecast_type, horizon_steps,
-      dataset_version, code_commit, metrics, threshold_pass, stage, weather_mode,
-      train_from, train_to, holdout_from, holdout_to, parent_version, notes, lookback_steps, issue_gap_minutes)
-      VALUES (%(version)s, %(artifact_path)s, %(algo)s, %(forecast_type)s, %(horizon_steps)s,
-      %(dataset_version)s, %(code_commit)s, %(metrics)s, %(threshold_pass)s, 'candidate', %(weather_mode)s,
-      %(train_from)s, %(train_to)s, %(holdout_from)s, %(holdout_to)s, %(parent_version)s, %(notes)s, %(lookback_steps)s,
-      %(issue_gap_minutes)s)""",
-          {**row, "metrics": json.dumps(row["metrics"])})
+    """`stage` decided by lifecycle.after_offline; the move is audited like any other."""
+    stage = row.get("stage", "candidate")
+    with _connect() as conn:
+        conn.execute("""INSERT INTO model_versions (version, artifact_path, algo, forecast_type, horizon_steps,
+          dataset_version, code_commit, metrics, threshold_pass, stage, weather_mode,
+          train_from, train_to, holdout_from, holdout_to, parent_version, notes, lookback_steps, issue_gap_minutes,
+          shadow_since, reject_reason)
+          VALUES (%(version)s, %(artifact_path)s, %(algo)s, %(forecast_type)s, %(horizon_steps)s,
+          %(dataset_version)s, %(code_commit)s, %(metrics)s, %(threshold_pass)s, %(stage)s, %(weather_mode)s,
+          %(train_from)s, %(train_to)s, %(holdout_from)s, %(holdout_to)s, %(parent_version)s, %(notes)s, %(lookback_steps)s,
+          %(issue_gap_minutes)s, CASE WHEN %(stage)s = 'shadow' THEN now() END, %(reject_reason)s)""",
+                     {"reject_reason": None, **row, "stage": stage, "metrics": json.dumps(row["metrics"])})
+        conn.execute("INSERT INTO audit_log (action, entity, detail) VALUES ('model.stage', %s, %s)",
+                     [row["version"], json.dumps({"from": None, "to": stage, "forecast_type": row["forecast_type"],
+                                                  "actor": "offline-gate", "reason": row.get("reject_reason")})])
+
+
+def count_stage(forecast_type: str, stage: str) -> int:
+    return int(_read("SELECT count(*) AS n FROM model_versions WHERE forecast_type = %s AND stage = %s",
+                     [forecast_type, stage]).iloc[0]["n"])
+
+
+def models_in(stage: str) -> pd.DataFrame:
+    return _read("""SELECT version, forecast_type, shadow_since, created_at, metrics FROM model_versions
+      WHERE stage = %s ORDER BY created_at""", [stage])
+
+
+def online_days() -> pd.DataFrame:
+    """Per shadow model and closed day after its shadow start: its score on the official
+    run's points and the official day (latest revision, actuals complete)."""
+    return _read(f"""
+      WITH o AS (SELECT DISTINCT ON (report_date, forecast_type) report_date, forecast_type, status, n_points, sum_ape
+                 FROM daily_reports ORDER BY report_date, forecast_type, revision DESC)
+      SELECT m.version, m.forecast_type, m.shadow_since, s.score_date, s.n_points, s.sum_ape,
+             o.n_points AS off_n, o.sum_ape AS off_sum
+      FROM model_versions m
+      JOIN model_daily_scores s ON s.model_version = m.version AND s.forecast_type = m.forecast_type
+      JOIN o ON o.report_date = s.score_date AND o.forecast_type = m.forecast_type AND o.status <> 'provisional'
+      WHERE m.stage = 'shadow' AND s.score_date > (m.shadow_since AT TIME ZONE '{ft.SITE_TZ}')::date
+      ORDER BY m.version, s.score_date""")
+
+
+def official_window(forecast_type: str, days: int) -> tuple[int, float | None]:
+    df = _read("""WITH o AS (SELECT DISTINCT ON (report_date) report_date, status, n_points, sum_ape FROM daily_reports
+                 WHERE forecast_type = %s AND report_date > current_date - %s::int ORDER BY report_date, revision DESC)
+      SELECT coalesce(sum(n_points), 0) AS n, sum(sum_ape) / nullif(sum(n_points), 0) AS mape FROM o
+      WHERE status <> 'provisional'""", [forecast_type, days])
+    n, m = df.iloc[0]["n"], df.iloc[0]["mape"]
+    return int(n), (None if m is None or pd.isna(m) else float(m))
+
+
+def active_job(forecast_type: str) -> bool:
+    return not _read("SELECT 1 FROM training_jobs WHERE forecast_type = %s AND status IN ('queued', 'running') LIMIT 1",
+                     [forecast_type]).empty
+
+
+def last_triggered(forecast_type: str) -> pd.Timestamp | None:
+    df = _read("""SELECT max(created_at) AS at FROM training_jobs WHERE forecast_type = %s
+      AND params->>'trigger' IN ('mape', 'drift', 'schedule')""", [forecast_type])
+    v = df.iloc[0]["at"]
+    return None if v is None or pd.isna(v) else pd.Timestamp(v)
+
+
+def pipeline_settings() -> dict:
+    df = _read("SELECT settings FROM pipeline_settings WHERE id")
+    return {} if df.empty else (df.iloc[0]["settings"] or {})
+
+
+def save_pipeline_settings(settings: dict) -> None:
+    with _connect() as conn:
+        conn.execute("""INSERT INTO pipeline_settings (id, settings, updated_at) VALUES (true, %s, now())
+          ON CONFLICT (id) DO UPDATE SET settings = EXCLUDED.settings, updated_at = now()""", [json.dumps(settings)])
+        conn.execute("INSERT INTO audit_log (action, entity, detail) VALUES ('pipeline.settings', 'pipeline', %s)",
+                     [json.dumps(settings)])
+
+
+def history(limit: int = 100) -> list[dict]:
+    df = _read("""SELECT action, entity, detail, at FROM audit_log
+      WHERE action LIKE 'model.%%' OR action LIKE 'dataset.%%' OR action = 'pipeline.settings'
+      ORDER BY at DESC LIMIT %s""", [limit])
+    return json.loads(df.to_json(orient="records", date_format="iso"))
+
+
+def claim_job() -> dict | None:
+    """The trainer's queue: the oldest queued job, claimed by exactly one worker."""
+    with _connect() as conn, conn.cursor() as cur:
+        cur.execute("""UPDATE training_jobs SET status = 'running', started_at = now(), progress = 'Bắt đầu'
+          WHERE id = (SELECT id FROM training_jobs WHERE status = 'queued' ORDER BY created_at
+                      FOR UPDATE SKIP LOCKED LIMIT 1)
+          RETURNING id::text, forecast_type, params""")
+        row = cur.fetchone()
+    return None if row is None else {"id": row[0], "forecast_type": row[1], "params": row[2] or {}}
+
+
+def set_progress(job_id: str, text: str) -> None:
+    _exec("UPDATE training_jobs SET progress = %s WHERE id = %s", [text, job_id])
 
 
 def create_job(job_id: str, forecast_type: str, params: dict) -> None:
@@ -300,12 +418,12 @@ def update_job(job_id: str, status: str, result=None, error=None, model_version=
 
 
 def fail_interrupted_jobs() -> None:
-    """Jobs run in-process: after a restart, anything still queued/running is dead."""
+    """At trainer start: a job still 'running' was cut off by the restart (queued ones wait)."""  # ponytail: one trainer replica; per-worker leases if it scales out
     _exec("""UPDATE training_jobs SET status = 'failed', finished_at = now(),
-      error = 'Bị gián đoạn do dịch vụ inference khởi động lại' WHERE status IN ('queued', 'running')""")
+      error = 'Bị gián đoạn do trainer khởi động lại' WHERE status = 'running'""")
 
 
 def list_jobs(limit: int = 50) -> list[dict]:
-    df = _read("""SELECT id::text, forecast_type, status, params, result, error, model_version,
-      created_at, finished_at FROM training_jobs ORDER BY created_at DESC LIMIT %s""", [limit])
+    df = _read("""SELECT id::text, forecast_type, status, params, result, error, model_version, progress,
+      created_at, started_at, finished_at FROM training_jobs ORDER BY created_at DESC LIMIT %s""", [limit])
     return json.loads(df.to_json(orient="records", date_format="iso"))

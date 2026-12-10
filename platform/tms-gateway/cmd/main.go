@@ -116,7 +116,7 @@ func main() {
 	r.Handle("/api/v1/simulator/*", proxy.New(simulatorURL, ""))
 	// MLOps endpoints live on inference (it owns the model registry + weather adapter).
 	inferenceURL := config.Str("TMS_INFERENCE_URL", "http://inference:8100")
-	for _, p := range []string{"/api/v1/weather/*", "/api/v1/training/*", "/api/v1/models/*"} {
+	for _, p := range []string{"/api/v1/weather/*", "/api/v1/training/*", "/api/v1/models/*", "/api/v1/datasets", "/api/v1/datasets/*", "/api/v1/pipeline/*"} {
 		r.Handle(p, proxy.New(inferenceURL, "/api/v1"))
 	}
 

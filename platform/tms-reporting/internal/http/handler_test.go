@@ -48,7 +48,8 @@ func TestSummarizeOnCommonPoints(t *testing.T) {
 }
 
 func TestReCloseWithoutChangeWritesNoRevision(t *testing.T) {
-	r := pg.DailyReport{MAPE: f(9.5), Completeness: 1, NPoints: 27, NForecast: 48, Status: "final"}
+	n := 23
+	r := pg.DailyReport{MAPE: f(9.5), Completeness: 1, NPoints: 27, NForecast: 48, Status: "final", NExpected: &n}
 	if changed(r, r) {
 		t.Fatal("identical close must not create a revision")
 	}
@@ -78,5 +79,38 @@ func TestGradeEmpty(t *testing.T) {
 	g := Grade(nil, 40, 15)
 	if g.MAPE != nil || g.N != 0 || g.Rows == nil {
 		t.Fatalf("empty range must give null MAPE: %+v", g)
+	}
+}
+
+func TestCoverageStatusAndExpectedFallback(t *testing.T) {
+	t0 := time.Date(2026, 12, 4, 3, 0, 0, 0, time.UTC)
+	pts := []pg.Point{}
+	for i := 0; i < 9; i++ {
+		pts = append(pts, pg.Point{ValidTS: t0.Add(time.Duration(i) * 30 * time.Minute), PPredMW: 10, PActualMW: f(9), CosZenith: f(0.8)})
+	}
+	g := Grade(pts, 40, 11.5)
+	// 04/12: actuals complete, only 9 of 23 daytime slots forecast → recorded, never final.
+	if cov := Coverage(g, 23); DayStatus(1, cov) != "incomplete" || cov > 0.4 {
+		t.Fatalf("coverage %v status %s", cov, DayStatus(1, cov))
+	}
+	if DayStatus(1, Coverage(g, 9)) != "final" || DayStatus(0.5, 1) != "provisional" || DayStatus(1, Coverage(Grade(nil, 40, 15), 23)) != "incomplete" {
+		t.Fatal("status rules")
+	}
+	if g.SumErr != 9 || *g.MaxAPE != 2.5 {
+		t.Fatalf("bias sum %v max %v", g.SumErr, *g.MaxAPE)
+	}
+	at := func(h, m int) time.Time { return time.Date(2026, 12, 4, h, m, 0, 0, SiteTZ) }
+	if !PreData("D", at(5, 35)) || !PreData("D", at(6, 5)) || PreData("D", at(6, 35)) || PreData("D1", at(5, 35)) {
+		t.Fatal("only intraday issues before 06:30 are expected fallbacks")
+	}
+}
+
+func TestSummarizeCloudClasses(t *testing.T) {
+	t0 := time.Date(2025, 6, 15, 3, 0, 0, 0, time.UTC)
+	g := Grade([]pg.Point{{ValidTS: t0, PPredMW: 10, PActualMW: f(6), CosZenith: f(1), Cloud: f(10)},
+		{ValidTS: t0.Add(30 * time.Minute), PPredMW: 10, PActualMW: f(12), CosZenith: f(1), Cloud: f(90)}}, 40, 15)
+	st := summarize(g, nil, 15)
+	if len(st.Cloud) != 2 || st.Cloud[0]["mape"] != 10.0 || st.Cloud[1]["bias_mw"] != -2.0 {
+		t.Fatalf("cloud %+v", st.Cloud)
 	}
 }

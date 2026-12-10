@@ -1,8 +1,10 @@
-// Command tms-simulator is the demo feeder: a fake enterprise data system that measures
-// the real weather at the plant (Open-Meteo) and reports a plant output synthesised
-// from that weather with analogs from the 2024–2025 dataset. It pushes every period
-// through the public ingest API on its own and never calls forecast, training or report
-// endpoints — the platform reacts to the data exactly as in production.
+// Command tms-simulator is the demo feeder: a fake enterprise data system that reports the
+// real weather at the plant (Open-Meteo) together with the plant's output. The output is
+// the plant's own measurement for that very period when the plant has sent it (SCADA
+// 04/2024 → 12/2026, plant_power_30p.csv); for later periods it is synthesised from the
+// weather with analogs of that measured history. It pushes every period through the
+// public ingest API on its own and never calls forecast, training or report endpoints —
+// the platform reacts to the data exactly as in production.
 package main
 
 import (
@@ -10,10 +12,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -25,7 +30,11 @@ const slot = 30 * time.Minute
 
 type Feeder struct {
 	mu      sync.Mutex
-	synth   *Synth
+	synth   atomic.Pointer[Synth]
+	library string // what the analogs are: measured output paired with which weather
+	plant   *Plant
+	flags   map[string]float64 // curtailment (Remote) flags declared by the plant, 2024–2025
+	pmax    float64
 	wx      *WxClient
 	url     string
 	key     string
@@ -38,6 +47,8 @@ type Feeder struct {
 	pushes  int
 	pushAt  time.Time
 	lastErr string
+	sent    map[string]int // rows pushed since start, by power source
+	resend  string         // progress of a running re-send, "" when idle
 }
 
 var client = &http.Client{Timeout: 60 * time.Second}
@@ -103,19 +114,48 @@ func Pending(after, until time.Time) []time.Time {
 	return out
 }
 
-func (f *Feeder) row(t time.Time, w Wx, override *float64) map[string]any {
-	p, curtailed := f.synth.Power(t, w)
-	if override != nil {
-		p = *override
+// Power is the output reported for period t: the plant's measurement when it exists
+// (curtailment flag only when the plant declared one; NULL = not declared), else the
+// synthesised value with its simulated dispatch cap.
+func (f *Feeder) Power(t time.Time, w Wx) (p float64, flag any, source string) {
+	if v, ok := f.plant.At(t); ok {
+		if c, known := f.flags[t.In(ict).Format("2006-01-02 15:04")]; known {
+			flag = int(c)
+		}
+		return math.Min(v, f.pmax), flag, "real"
 	}
-	flag := 0
+	v, curtailed := f.synth.Load().Power(t, w)
 	if curtailed {
-		flag = 1
+		return v, 1, "synthetic"
 	}
-	return map[string]any{"ts": t.In(ict).Format(time.RFC3339), "p_thuc_phat_mw": round(p, 3),
+	return v, 0, "synthetic"
+}
+
+func (f *Feeder) row(t time.Time, w Wx, override *float64) (map[string]any, string) {
+	p, flag, source := f.Power(t, w)
+	if override != nil {
+		p, source = *override, "correction"
+	}
+	r := map[string]any{"ts": t.In(ict).Format(time.RFC3339), "p_thuc_phat_mw": round(p, 3),
 		"ghi": round(w.GHI, 1), "dni": round(w.DNI, 1), "dhi": round(w.DHI, 1), "gti": round(w.GTI, 1),
 		"air_temp": round(w.Temp, 1), "cloud_opacity": round(w.Cloud, 1), "relative_humidity": round(w.RH, 1),
-		"precipitation_rate": round(w.Rain, 2), "precipitable_water": round(w.PW, 1), curtailCol: flag}
+		"precipitation_rate": round(w.Rain, 2), "precipitable_water": round(w.PW, 1)}
+	if flag != nil {
+		r[curtailCol] = flag
+	}
+	return r, source
+}
+
+// rows builds one batch and counts it by power source.
+func (f *Feeder) rows(ts []time.Time, wx map[int64]Wx) ([]map[string]any, map[string]int) {
+	var out []map[string]any
+	by := map[string]int{}
+	for _, t := range ts {
+		r, src := f.row(t, wx[t.Unix()], nil)
+		out = append(out, r)
+		by[src]++
+	}
+	return out, by
 }
 
 func round(v float64, d int) float64 {
@@ -126,7 +166,7 @@ func round(v float64, d int) float64 {
 	return float64(int64(v*p+0.5)) / p
 }
 
-func (f *Feeder) push(id string, rows []map[string]any) error {
+func (f *Feeder) push(id string, rows []map[string]any, by map[string]int) error {
 	err := f.call(http.MethodPost, "/api/v1/ingest/measurements", map[string]any{"batch_id": id, "rows": rows}, nil)
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -135,6 +175,9 @@ func (f *Feeder) push(id string, rows []map[string]any) error {
 		return err
 	}
 	f.pushes, f.pushAt, f.lastErr = f.pushes+1, time.Now(), ""
+	for k, v := range by {
+		f.sent[k] += v
+	}
 	return nil
 }
 
@@ -188,21 +231,21 @@ func (f *Feeder) step(now time.Time) {
 		return
 	}
 	for len(pending) > 0 {
-		var rows []map[string]any
-		d, end := day(pending[0]), pending[0]
+		var ts []time.Time
+		d := day(pending[0])
 		for len(pending) > 0 && day(pending[0]).Equal(d) {
-			w, ok := wx[pending[0].Unix()]
-			if !ok {
+			if _, ok := wx[pending[0].Unix()]; !ok {
 				break
 			}
-			rows, end = append(rows, f.row(pending[0], w, nil)), pending[0]
-			pending = pending[1:]
+			ts, pending = append(ts, pending[0]), pending[1:]
 		}
-		if len(rows) == 0 {
+		if len(ts) == 0 {
 			f.fail(fmt.Errorf("chưa có thời tiết Open-Meteo cho kỳ %s", pending[0].In(ict).Format("02/01 15:04")))
 			return
 		}
-		if f.push("syn-"+rows[0]["ts"].(string)+"-"+end.In(ict).Format("1504"), rows) != nil {
+		rows, by := f.rows(ts, wx)
+		end := ts[len(ts)-1]
+		if f.push("syn-"+rows[0]["ts"].(string)+"-"+end.In(ict).Format("1504"), rows, by) != nil {
 			return
 		}
 		f.mu.Lock()
@@ -226,7 +269,68 @@ func (f *Feeder) correct(at time.Time, p float64) error {
 	if !ok {
 		return fmt.Errorf("không có kỳ %s (chỉ 06:00–19:00, phút :00 hoặc :30)", l.Format("02/01/2006 15:04"))
 	}
-	return f.push(fmt.Sprintf("correct-%s-%d", l.Format("200601021504"), time.Now().UnixNano()), []map[string]any{f.row(at, w, &p)})
+	r, src := f.row(at, w, &p)
+	return f.push(fmt.Sprintf("correct-%s-%d", l.Format("200601021504"), time.Now().UnixNano()), []map[string]any{r}, map[string]int{src: 1})
+}
+
+// resendRange re-delivers whole local days [from, to] already sent (capped at the newest
+// accepted period) with the current power source — the back office re-issuing data after
+// the plant sends better measurements. The platform keeps the newest value per period.
+func (f *Feeder) resendRange(from, to time.Time) {
+	f.mu.Lock()
+	last := f.last
+	f.mu.Unlock()
+	ts := Pending(from.Add(-time.Minute), minTime(to.AddDate(0, 0, 1), last.Add(slot)))
+	defer func() { f.mu.Lock(); f.resend = ""; f.mu.Unlock() }()
+	if len(ts) == 0 {
+		return
+	}
+	wx, err := f.wx.Fetch(from, to, time.Now())
+	if err != nil {
+		f.fail(err)
+		return
+	}
+	stamp := time.Now().UnixNano()
+	for i := 0; i < len(ts); {
+		d := ts[i].In(ict).Format("2006-01-02")
+		var day []time.Time
+		for ; i < len(ts) && ts[i].In(ict).Format("2006-01-02") == d; i++ {
+			if _, ok := wx[ts[i].Unix()]; ok {
+				day = append(day, ts[i])
+			}
+		}
+		f.mu.Lock()
+		f.resend = d
+		f.mu.Unlock()
+		if len(day) == 0 {
+			continue
+		}
+		rows, by := f.rows(day, wx)
+		if f.push(fmt.Sprintf("resend-%s-%d", d, stamp), rows, by) != nil {
+			return
+		}
+	}
+}
+
+// useMeasuredAnalogs swaps the Solcast analog library for one built from the plant's
+// measured output paired with Open-Meteo weather of the same periods — the same weather
+// source the synthesis is queried with. Falls back silently: the Solcast library stays.
+func (f *Feeder) useMeasuredAnalogs() {
+	if f.plant.from.IsZero() {
+		return
+	}
+	day := func(t time.Time) time.Time { return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, ict) }
+	wx, err := f.wx.Fetch(day(f.plant.from), day(f.plant.to), time.Now())
+	if err != nil {
+		f.fail(fmt.Errorf("thư viện tương tự Open-Meteo: %w", err))
+		return
+	}
+	if lib := f.plant.Analogs(wx, f.flags); len(lib) >= 2000 {
+		f.synth.Store(NewSynth(lib, f.pmax))
+		f.mu.Lock()
+		f.library = fmt.Sprintf("công suất đo %s–%s + thời tiết Open-Meteo cùng kỳ", f.plant.from.Format("01/2006"), f.plant.to.Format("01/2006"))
+		f.mu.Unlock()
+	}
 }
 
 func (f *Feeder) state() map[string]any {
@@ -237,8 +341,15 @@ func (f *Feeder) state() map[string]any {
 		mode = "batch"
 	}
 	st := map[string]any{"configured": f.key != "", "client": f.client, "paused": f.paused, "mode": mode,
-		"pushes": f.pushes, "last_error": f.lastErr, "start": f.start, "library_rows": len(f.synth.lib),
-		"weather": "Open-Meteo (thời tiết thực tại nhà máy)"}
+		"pushes": f.pushes, "last_error": f.lastErr, "start": f.start, "library_rows": len(f.synth.Load().lib),
+		"library": f.library, "weather": "Open-Meteo (thời tiết thực tại nhà máy)", "sent": maps.Clone(f.sent),
+		"plant_rows": len(f.plant.p)}
+	if len(f.plant.p) > 0 {
+		st["plant_from"], st["plant_to"] = f.plant.from, f.plant.to
+	}
+	if f.resend != "" {
+		st["resending"] = f.resend
+	}
 	if !f.last.IsZero() && f.synced {
 		st["last_ts"] = f.last
 	}
@@ -255,6 +366,8 @@ func (f *Feeder) control(w http.ResponseWriter, r *http.Request) {
 			Mode   string  `json:"mode"`
 			TS     string  `json:"ts"`
 			P      float64 `json:"p"`
+			From   string  `json:"from"`
+			To     string  `json:"to"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, "JSON không hợp lệ", http.StatusBadRequest)
@@ -281,8 +394,26 @@ func (f *Feeder) control(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 				return
 			}
+		case "resend":
+			from, err1 := time.ParseInLocation("2006-01-02", body.From, ict)
+			to, err2 := time.ParseInLocation("2006-01-02", body.To, ict)
+			f.mu.Lock()
+			busy := f.resend != ""
+			if err1 == nil && err2 == nil && !to.Before(from) && !busy {
+				f.resend = body.From
+			}
+			f.mu.Unlock()
+			switch {
+			case err1 != nil || err2 != nil || to.Before(from):
+				http.Error(w, "resend cần from ≤ to dạng YYYY-MM-DD", http.StatusBadRequest)
+				return
+			case busy:
+				http.Error(w, "đang gửi lại một khoảng khác", http.StatusConflict)
+				return
+			}
+			go f.resendRange(from, to)
 		default:
-			http.Error(w, "action: pause | resume | mode | correct", http.StatusBadRequest)
+			http.Error(w, "action: pause | resume | mode | correct | resend", http.StatusBadRequest)
 			return
 		}
 	}
@@ -307,12 +438,19 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
+	plant, err := loadPlant(env("TMS_SIM_PLANT_CSV", "/plant/plant_power_30p.csv"))
+	if err != nil {
+		panic(err)
+	}
 	days, _ := strconv.Atoi(env("TMS_FEED_HISTORY_DAYS", "365"))
 	now := time.Now().In(ict)
-	f := &Feeder{synth: NewSynth(lib, envFloat("TMS_PMAX_MW", 40)),
+	pmax := envFloat("TMS_PMAX_MW", 40)
+	f := &Feeder{plant: plant, flags: flags, pmax: pmax, library: "công suất đo 2024–2025 + thời tiết Solcast", sent: map[string]int{},
 		wx:  &WxClient{lat: env("TMS_SITE_LAT", "11.8652"), lon: env("TMS_SITE_LON", "107.0174"), tilt: env("TMS_PV_TILT", "10"), azimuth: env("TMS_PV_AZIMUTH", "0"), http: &http.Client{Timeout: 60 * time.Second}},
 		url: env("TMS_INGESTION_URL", "http://ingestion:8081"), key: os.Getenv("TMS_FEED_API_KEY"),
 		start: time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, ict).AddDate(0, 0, -days)}
+	f.synth.Store(NewSynth(lib, pmax))
+	go f.useMeasuredAnalogs()
 	go func() {
 		for {
 			f.step(time.Now())
