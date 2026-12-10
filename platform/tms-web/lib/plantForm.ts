@@ -1,21 +1,37 @@
 // Pure helpers for the plant's send form (no imports: unit-tested with node --test).
-// Rows hold raw text as typed or read from a file; `ts` is plant time "yyyy-MM-ddTHH:mm".
+// Rows hold raw text as typed; `ts` is plant time "yyyy-MM-ddTHH:mm". The plant sends the period it is
+// living through; ended periods belong to the automatic system.
 
 export type ContractField = { name: string; unit: string; required: boolean; min: number | null; max: number | null; desc: string };
 export type Row = Record<string, string>;
 
 export const CURTAIL = "che_do_dieu_khien";
 const SLOT_MS = 30 * 60_000;
+const GRACE_MS = 2 * 60_000; // same as the feeder: a click at the bell still lands
+const pad = (n: number) => String(n).padStart(2, "0");
 
 /** The 27 period starts of a plant day: 06:00 … 19:00. */
 export const SLOTS = Array.from({ length: 27 }, (_, i) => `${String(6 + Math.floor(i / 2)).padStart(2, "0")}:${i % 2 ? "30" : "00"}`);
 
 /** Plant-local "yyyy-MM-ddTHH:mm" → epoch ms (UTC+7, no DST). */
 export const slotMs = (ts: string) => Date.parse(`${ts}:00+07:00`);
-export const hasEnded = (ts: string, now: number) => slotMs(ts) + SLOT_MS <= now;
+/** End of period `ts` in epoch ms. */
+export const endMs = (ts: string) => slotMs(ts) + SLOT_MS;
+
+/** Plant-local date "yyyy-MM-dd" at `now`. */
+export const plantDay = (now: number) => new Date(now + 7 * 3_600_000).toISOString().slice(0, 10);
+
+/** The period in progress at `now` ("yyyy-MM-ddTHH:mm"), or null outside 06:00–19:30. */
+export function openSlot(now: number): string | null {
+  const l = new Date(now + 7 * 3_600_000);
+  const m = l.getUTCHours() * 60 + l.getUTCMinutes();
+  if (m < 360 || m >= 1170) return null;
+  const s = m - (m % 30);
+  return `${plantDay(now)}T${pad(Math.floor(s / 60))}:${pad(s % 60)}`;
+}
 export const slotEnd = (hhmm: string) => {
   const m = +hhmm.slice(0, 2) * 60 + +hhmm.slice(3) + 30;
-  return `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+  return `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
 };
 
 /** "2026-12-10 10:00", "2026-12-10T10:00", "10/12/2026 10:00" → "2026-12-10T10:00"; null if unreadable. */
@@ -41,7 +57,7 @@ export function toNum(name: string, s: string | undefined): number | null {
   return Number(v.replace(",", "."));
 }
 
-/** Field → message for one row: the ingest contract plus the period rules (ended, 06:00–19:00, :00/:30). */
+/** Field → message for one row: the ingest contract plus the period rules (in progress, 06:00–19:00, :00/:30). */
 export function check(row: Row, fields: ContractField[], pmax: number, now: number): Record<string, string> {
   const err: Record<string, string> = {};
   const ts = normTs(row.ts);
@@ -50,7 +66,8 @@ export function check(row: Row, fields: ContractField[], pmax: number, now: numb
     const hm = +ts.slice(11, 13) * 60 + +ts.slice(14, 16);
     if (hm % 30) err.ts = "Kỳ bắt đầu ở phút :00 hoặc :30";
     else if (hm < 360 || hm > 1140) err.ts = "Chỉ nhận kỳ 06:00–19:00";
-    else if (!hasEnded(ts, now)) err.ts = `Kỳ chưa kết thúc (hết lúc ${slotEnd(ts.slice(11))})`;
+    else if (slotMs(ts) > now) err.ts = "Kỳ chưa bắt đầu";
+    else if (endMs(ts) + GRACE_MS <= now) err.ts = `Kỳ đã kết thúc lúc ${slotEnd(ts.slice(11))}, chỉ nhận kỳ đang diễn ra`;
   }
   for (const f of fields) {
     if (f.name === "ts") continue;
@@ -73,20 +90,4 @@ export function payload(row: Row, fields: ContractField[]) {
     if (v !== null) out[f.name] = v;
   }
   return out;
-}
-
-/** CSV or cells pasted from Excel (tab, ";" or "," separated) with a header row of contract names. */
-export function parseTable(text: string, names: string[]): { rows: Row[]; ignored: string[]; missing: string[] } {
-  const lines = text.replace(/^﻿/, "").split(/\r?\n/).filter((l) => l.trim());
-  if (!lines.length) return { rows: [], ignored: [], missing: [] };
-  const sep = lines[0].includes("\t") ? "\t" : lines[0].includes(";") ? ";" : ",";
-  const head = lines[0].split(sep).map((h) => h.trim().replace(/^"|"$/g, "").toLowerCase());
-  const known = new Set(names);
-  const rows = lines.slice(1).map((l) => {
-    const cells = l.split(sep);
-    const r: Row = {};
-    head.forEach((h, i) => { if (known.has(h)) r[h] = (cells[i] ?? "").trim().replace(/^"|"$/g, ""); });
-    return r;
-  });
-  return { rows, ignored: head.filter((h) => h && !known.has(h)), missing: ["ts", "p_thuc_phat_mw"].filter((n) => !head.includes(n)) };
 }

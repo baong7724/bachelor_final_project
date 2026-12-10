@@ -10,7 +10,7 @@ const { outputText } = ts.transpileModule(readFileSync('lib/plantForm.ts', 'utf8
 });
 const mod = {};
 runInNewContext(outputText, { exports: mod, Date, Set, Map, Math, Number, String, Array });
-const { SLOTS, normTs, check, payload, parseTable, slotEnd } = mod;
+const { SLOTS, normTs, check, payload, slotEnd, openSlot } = mod;
 
 const fields = [
   { name: 'ts', required: true, min: null, max: null },
@@ -27,6 +27,14 @@ test('27 daytime periods', () => {
   assert.equal(slotEnd('19:00'), '19:30');
 });
 
+test('the open period is the one in progress, plant time', () => {
+  assert.equal(openSlot(now), '2026-12-10T10:30');
+  assert.equal(openSlot(Date.parse('2026-12-10T19:29:00+07:00')), '2026-12-10T19:00');
+  assert.equal(openSlot(Date.parse('2026-12-10T19:30:00+07:00')), null);
+  assert.equal(openSlot(Date.parse('2026-12-10T05:59:00+07:00')), null);
+  assert.equal(openSlot(Date.parse('2026-12-10T23:10:00Z')), '2026-12-11T06:00'); // already tomorrow in Vietnam
+});
+
 test('timestamps in the formats operators type', () => {
   assert.equal(normTs('10/12/2026 9:30'), '2026-12-10T09:30');
   assert.equal(normTs('2026-12-10 10:00'), '2026-12-10T10:00');
@@ -34,26 +42,20 @@ test('timestamps in the formats operators type', () => {
 });
 
 test('period rules and contract limits', () => {
-  assert.equal(Object.keys(check({ ts: '2026-12-10T10:00', p_thuc_phat_mw: '28,4' }, fields, 40, now)).length, 0);
-  assert.match(check({ ts: '2026-12-10T10:30', p_thuc_phat_mw: '1' }, fields, 40, now).ts, /chưa kết thúc \(hết lúc 11:00\)/);
+  assert.equal(Object.keys(check({ ts: '2026-12-10T10:30', p_thuc_phat_mw: '28,4' }, fields, 40, now)).length, 0);
+  assert.equal(check({ ts: '2026-12-10T10:00', p_thuc_phat_mw: '1' }, fields, 40, Date.parse('2026-12-10T10:31:00+07:00')).ts, undefined);
+  assert.match(check({ ts: '2026-12-10T10:00', p_thuc_phat_mw: '1' }, fields, 40, now).ts, /đã kết thúc lúc 10:30/);
+  assert.match(check({ ts: '2026-12-10T11:00', p_thuc_phat_mw: '1' }, fields, 40, now).ts, /chưa bắt đầu/);
   assert.match(check({ ts: '2026-12-10T10:15', p_thuc_phat_mw: '1' }, fields, 40, now).ts, /:00 hoặc :30/);
   assert.match(check({ ts: '2026-12-10T05:30', p_thuc_phat_mw: '1' }, fields, 40, now).ts, /06:00–19:00/);
-  const e = check({ ts: '2026-12-10T10:00', p_thuc_phat_mw: '43', ghi: '-1', che_do_dieu_khien: 'maybe' }, fields, 40, now);
+  const e = check({ ts: '2026-12-10T10:30', p_thuc_phat_mw: '43', ghi: '-1', che_do_dieu_khien: 'maybe' }, fields, 40, now);
   assert.match(e.p_thuc_phat_mw, /Vượt Pđm/);
   assert.match(e.ghi, /Tối thiểu/);
   assert.match(e.che_do_dieu_khien, /Remote/);
-  assert.equal(check({ ts: '2026-12-10T10:00', p_thuc_phat_mw: '' }, fields, 40, now).p_thuc_phat_mw, 'Bắt buộc');
+  assert.equal(check({ ts: '2026-12-10T10:30', p_thuc_phat_mw: '' }, fields, 40, now).p_thuc_phat_mw, 'Bắt buộc');
 });
 
 test('payload keeps only filled fields, as numbers', () => {
   assert.deepEqual({ ...payload({ ts: '10/12/2026 10:00', p_thuc_phat_mw: '28,41', ghi: '', che_do_dieu_khien: 'Remote' }, fields) },
     { ts: '2026-12-10T10:00', p_thuc_phat_mw: 28.41, che_do_dieu_khien: 1 });
-});
-
-test('cells pasted from Excel', () => {
-  const t = parseTable('ts\tp_thuc_phat_mw\tghi chú\n10/12/2026 09:30\t27,5\tok\n\n10/12/2026 10:00\t28\t', ['ts', 'p_thuc_phat_mw', 'ghi']);
-  assert.equal(t.rows.length, 2);
-  assert.equal(t.rows[0].p_thuc_phat_mw, '27,5');
-  assert.deepEqual([...t.ignored], ['ghi chú']);
-  assert.deepEqual([...parseTable('time,p\n1,2', ['ts', 'p_thuc_phat_mw']).missing], ['ts', 'p_thuc_phat_mw']);
 });

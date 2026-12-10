@@ -279,8 +279,19 @@ func (f *Feeder) step(now time.Time) {
 	}
 }
 
+const grace = 2 * time.Minute
+
+func (f *Feeder) hand(t time.Time) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	_, ok := f.manual[t.Unix()]
+	return ok
+}
+
 // ParseSlot reads a period start (RFC3339, or plant-local "2006-01-02T15:04" / "2006-01-02 15:04")
-// and enforces the contract: minute :00 or :30, 06:00–19:00 local, and already ended at `now`.
+// and enforces the contract: minute :00 or :30, 06:00–19:00 local, and in progress at `now` — the
+// plant speaks for the period it is living through (plus a short grace for a click at the bell);
+// periods that ended are the automatic system's.
 func ParseSlot(v any, now time.Time) (time.Time, error) {
 	s, _ := v.(string)
 	t, err := time.Parse(time.RFC3339, s)
@@ -299,8 +310,10 @@ func ParseSlot(v any, now time.Time) (time.Time, error) {
 		return t, fmt.Errorf("kỳ phải bắt đầu ở phút :00 hoặc :30")
 	case hm < 6*60 || hm > 19*60:
 		return t, fmt.Errorf("chỉ nhận kỳ 06:00–19:00")
-	case t.Add(slot).After(now):
-		return t, fmt.Errorf("kỳ %s chưa kết thúc (hết lúc %s)", l.Format("15:04"), l.Add(slot).Format("15:04"))
+	case t.After(now):
+		return t, fmt.Errorf("kỳ %s chưa bắt đầu", l.Format("15:04"))
+	case !t.Add(slot + grace).After(now):
+		return t, fmt.Errorf("kỳ %s đã kết thúc lúc %s, chỉ nhận kỳ đang diễn ra", l.Format("15:04"), l.Add(slot).Format("15:04"))
 	}
 	return t, nil
 }
@@ -404,7 +417,7 @@ func (f *Feeder) resendRange(from, to time.Time) {
 		d := ts[i].In(ict).Format("2006-01-02")
 		var day []time.Time
 		for ; i < len(ts) && ts[i].In(ict).Format("2006-01-02") == d; i++ {
-			if _, ok := wx[ts[i].Unix()]; ok {
+			if _, ok := wx[ts[i].Unix()]; ok && !f.hand(ts[i]) { // the plant's own figures stay
 				day = append(day, ts[i])
 			}
 		}
