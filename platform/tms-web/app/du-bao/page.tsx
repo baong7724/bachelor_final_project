@@ -220,6 +220,8 @@ function ModelEvaluation({ type }: { type: string }) {
               ))}</tbody>
             </table>
           </div>
+          {rows.some((x) => x.own.n === 0) && cmp.data!.n_common > 0 && <p className="text-xs text-fg-muted">
+            Chưa có dự báo đã có thực tế trong khoảng này nên không tính vào mốc chung: {rows.filter((x) => x.own.n === 0).map((x) => name(x.model_version)).join(", ")}. Bấm “Chạy dự báo và đánh giá” để tạo.</p>}
           {cmp.data && cmp.data.n_common === 0
             ? <Alert tone="warn">Các mô hình chưa có mốc chung đã có thực tế trong khoảng này. Bấm “Chạy dự báo và đánh giá” để các mô hình được chọn dự báo lại khoảng ngày này.</Alert>
             : <div className="grid gap-4 lg:grid-cols-2">

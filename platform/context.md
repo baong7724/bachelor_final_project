@@ -666,3 +666,10 @@ cd platform/tms-web && npm run build
 - Feeder: `ParseSlot` nhận kỳ có đầu kỳ ≤ now < cuối kỳ + 2 phút (bấm sát giờ vẫn nhận); lỗi "chưa bắt đầu" / "đã kết thúc lúc …, chỉ nhận kỳ đang diễn ra". `resendRange` cũng bỏ qua kỳ nhà máy đã gửi (`f.hand`). `form_test.go` cập nhật.
 - Web: `nha-may/page.tsx` viết lại — một thẻ "Kỳ HH:MM–HH:MM, đang diễn ra, còn N phút", trạng thái (đã gửi lúc … / nếu không gửi hệ thống sẽ gửi lúc …), P + Local/Remote + khí tượng, "Gửi kỳ"/"Gửi lại kỳ", "Điền số của hệ thống tự động"; ngoài 06:00–19:30 hiện "Ngoài giờ phát điện"; toast khi sang kỳ mới; danh sách hôm nay chỉ đọc (nhà máy / tự động / đang mở). Bỏ chọn ngày/kỳ, bảng dán Excel/CSV, dải tạm dừng (đã có ở Nhập liệu). `plantForm.ts`: `openSlot`, `plantDay`, `endMs`; bỏ `parseTable`, `hasEnded`.
 - Verify: `go vet/test` ✓; `node --test` 5 ✓; `tsc` ✓; eslint ✓; `npm run build` ✓; Chrome headless 1400/420 ✓. Lưu ý: đồng hồ VM chậm ~1 giờ so với server/Vercel (06:15Z vs 07:17Z) — trang dùng giờ trình duyệt.
+- Deploy (5): `make server-deploy SVC=simulator` ✓ — live `draft` kỳ 14:00 lúc 14:19 ✓, `draft` 10:00 → "kỳ 10:00 đã kết thúc lúc 10:30, chỉ nhận kỳ đang diễn ra" ✓ (thử `submit` lên live bị classifier chặn, không chạy); `make web-deploy` ✓ `/nha-may` 200.
+
+## Phiên 2026-12-10 (6) — Lịch dữ liệu > 400 ngày; mốc chung trống
+
+- Lỗi 1: Dữ liệu huấn luyện báo "khoảng ngày tối đa 400 ngày" — lịch hỏi `/reports/status` cho toàn bộ dữ liệu (04/2024 → nay ≈ 980 ngày). Reporting: `parseRange(r, maxDays)`; tổng hợp theo ngày (`status`, `export/status`, các bảng báo cáo ngày) tối đa 5×366 ngày, `compare` (theo mốc) giữ 400.
+- Lỗi 2: "Sai số trên các mốc chung" trống — chọn một mô hình chưa có dự báo trong khoảng (vd `mv-D1-oracle`, n_forecast 0) làm giao rỗng → mọi ô "—" (live: n_common 0). `compare` và `scoreStreams` chỉ giao trên các đường đã có mốc được chấm; đường chưa có không tính (ghi chú tên ở dưới bảng). `scoreStreams` còn bỏ điểm chưa chấm của đường đó. Test mới trong `series.test.cjs`.
+- Verify: reporting `go vet/test` ✓; `node --test lib/series.test.cjs` 4 ✓; tsc/eslint ✓; `npm run build` ✓.

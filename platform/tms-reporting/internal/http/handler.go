@@ -71,8 +71,15 @@ func PreData(ftype string, issued time.Time) bool {
 	return ftype == "D" && l.Hour()*60+l.Minute() < 6*60+30
 }
 
-// parseRange reads from/to as plant-local dates (to inclusive) or RFC3339.
-func parseRange(r *http.Request) (from, to time.Time, err error) {
+// Range caps: per-day aggregates are cheap over the whole data span (the dataset calendar asks for
+// all of it, 04/2024 onwards); per-period comparisons stay bounded.
+const (
+	maxDaysDaily = 5 * 366
+	maxDaysSlots = 400
+)
+
+// parseRange reads from/to as plant-local dates (to inclusive) or RFC3339, at most maxDays apart.
+func parseRange(r *http.Request, maxDays int) (from, to time.Time, err error) {
 	q := r.URL.Query()
 	parse := func(s string, end bool) (time.Time, error) {
 		if t, err := time.Parse(time.RFC3339, s); err == nil {
@@ -93,15 +100,15 @@ func parseRange(r *http.Request) (from, to time.Time, err error) {
 	if !to.After(from) {
 		return from, to, fmt.Errorf("khoảng ngày rỗng")
 	}
-	if to.Sub(from) > 400*24*time.Hour {
-		return from, to, fmt.Errorf("khoảng ngày tối đa 400 ngày")
+	if to.Sub(from) > time.Duration(maxDays)*24*time.Hour {
+		return from, to, fmt.Errorf("khoảng ngày tối đa %d ngày", maxDays)
 	}
 	return from, to, nil
 }
 
 // dateRange is parseRange as inclusive plant-local dates for the stored-report tables.
 func dateRange(r *http.Request) (string, string, error) {
-	from, to, err := parseRange(r)
+	from, to, err := parseRange(r, maxDaysDaily)
 	if err != nil {
 		return "", "", err
 	}
@@ -109,7 +116,7 @@ func dateRange(r *http.Request) (string, string, error) {
 }
 
 func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
-	from, to, err := parseRange(r)
+	from, to, err := parseRange(r, maxDaysDaily)
 	if err != nil {
 		httpx.Fail(w, 400, err.Error())
 		return
@@ -356,7 +363,7 @@ func summarize(g Graded, keep map[time.Time]bool, threshold float64) Stats {
 // backtest runs) over a range, by the reporting rules, overall and on the timestamps all
 // of them graded — so no model is favoured by easier hours.
 func (h *Handler) compare(w http.ResponseWriter, r *http.Request) {
-	from, to, err := parseRange(r)
+	from, to, err := parseRange(r, maxDaysSlots)
 	ftype := r.URL.Query().Get("type")
 	if err != nil || h.threshold(ftype) == 0 || (ftype != "D" && ftype != "D1" && ftype != "D2") {
 		httpx.Fail(w, 400, "Cần 'type' (D|D1|D2) và from/to dạng YYYY-MM-DD")
@@ -378,6 +385,7 @@ func (h *Handler) compare(w http.ResponseWriter, r *http.Request) {
 	thr := h.threshold(ftype)
 	graded := make([]Graded, len(keys))
 	count := map[time.Time]int{}
+	scored := 0 // a model with nothing graded in the range would empty the intersection for everyone
 	for i, k := range keys {
 		pts, err := h.Store.Points(r.Context(), pg.PointFilter{Type: ftype, Model: k, From: from, To: to, WithAnalysis: true})
 		if err != nil {
@@ -385,15 +393,20 @@ func (h *Handler) compare(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		graded[i] = Grade(pts, h.PmaxMW, thr)
+		any := false
 		for _, row := range graded[i].Rows {
 			if _, ok := row["ape_pct"]; ok {
 				count[row["valid_ts"].(time.Time)]++
+				any = true
 			}
+		}
+		if any {
+			scored++
 		}
 	}
 	common := map[time.Time]bool{}
 	for ts, n := range count {
-		if n == len(keys) {
+		if n == scored {
 			common[ts] = true
 		}
 	}
@@ -566,7 +579,7 @@ func (h *Handler) exportReport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) exportStatus(w http.ResponseWriter, r *http.Request) {
-	from, to, err := parseRange(r)
+	from, to, err := parseRange(r, maxDaysDaily)
 	if err != nil {
 		httpx.Fail(w, 400, err.Error())
 		return

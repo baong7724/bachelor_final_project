@@ -26,12 +26,14 @@ export function groupStreams<T extends StreamPoint>(points: T[]): [string, T[]][
 export function scoreStreams(points: StreamPoint[], pmax: number, threshold: number): Score[] {
   const streams = groupStreams(points);
   const counts = new Map<string, number>();
+  // A stream with nothing graded yet stays out of the intersection, or it would blank every score.
+  const scored = streams.filter(([, pts]) => pts.some(graded)).length;
   for (const [, pts] of streams) for (const p of pts) if (graded(p)) counts.set(p.valid_ts, (counts.get(p.valid_ts) ?? 0) + 1);
-  const common = new Set([...counts].filter(([, n]) => n === streams.length).map(([t]) => t));
+  const common = new Set([...counts].filter(([, n]) => n === scored).map(([t]) => t));
   return streams.map(([series, pts]) => {
     let n = 0, abs = 0, bias = 0, max = 0;
     for (const p of pts) {
-      if (!common.has(p.valid_ts)) continue;
+      if (!common.has(p.valid_ts) || !graded(p)) continue;
       const e = p.p_pred_mw - (p.p_actual_mw as number);
       n++; abs += Math.abs(e); bias += e; max = Math.max(max, Math.abs(e));
     }

@@ -28,6 +28,14 @@ test('models are scored only on timestamps every stream graded', () => {
   assert.equal(off.pass, true);
 });
 
+test('a stream with nothing graded yet does not blank the others', () => {
+  const [off, an] = scoreStreams([pt('official', 't1', 10, 8), pt('analysis:new', 't1', 9, null)], 40, 15);
+  assert.equal(off.n, 1);
+  assert.equal(off.mape, 5);
+  assert.equal(an.n, 0);
+  assert.equal(an.mape, null);
+});
+
 test('official stream is listed first', () => {
   const order = groupStreams([pt('analysis:a', 't', 1, 1), pt('shadow:b', 't', 1, 1), pt('official', 't', 1, 1)]).map(([k]) => k);
   assert.equal(order.join(','), 'official,shadow:b,analysis:a');
