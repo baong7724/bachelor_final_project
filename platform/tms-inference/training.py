@@ -336,7 +336,7 @@ def _train(ftype: str, params: dict) -> dict:
         "version": version, "artifact_path": str(path),
         "algo": type(model).__name__ + ("" if lookback else " (chỉ thời tiết)"),
         "forecast_type": ftype, "horizon_steps": horizon, "dataset_version": ds["version"],
-        "code_commit": os.getenv("TMS_CODE_COMMIT", "unknown"),
+        "code_commit": code_commit(),
         "metrics": {**metrics, **gate, "protocol": f"holdout {holdout_days} ngày cuối, mask cos_zenith>0, bỏ mốc cắt giảm"
                     + (f", bản tin phát hành trước gốc {gap // 60} giờ" if gap else ""),
                     "fit_seconds": round(fit_s, 1), "n_train": int(train.sum()), "lookback_steps": lookback},
@@ -430,6 +430,18 @@ def _evaluate_upload(ftype: str, params: dict) -> dict:
         "parent_version": parent, "notes": f"Tải lên: {params['filename']}" + ("" if train_to else "; không khai báo train_to, sai số có thể lạc quan"),
         "lookback_steps": lookback, "issue_gap_minutes": gap,
     }, gate, "candidate", parent)
+
+
+def code_commit() -> str:
+    """Git commit of the code that fits the model (lineage: model ← data + code).
+
+    TMS_CODE_COMMIT is an explicit override (local runs); otherwise the commit baked
+    into the image at build time (Dockerfile ARG GIT_SHA → TMS_BUILD_COMMIT)."""
+    for var in ("TMS_CODE_COMMIT", "TMS_BUILD_COMMIT"):
+        value = os.getenv(var, "").strip()
+        if value and value != "unknown":
+            return value
+    return "unknown"
 
 
 def start(ftype: str, params: dict) -> str:

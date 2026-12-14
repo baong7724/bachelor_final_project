@@ -7,17 +7,13 @@ Run:  .venv/bin/python -m pytest platform/tms-inference/test_forecast_core.py -q
 """
 from __future__ import annotations
 
-from pathlib import Path
-
 import joblib
 import numpy as np
 import pandas as pd
 
 import features as ft
+from conftest import MODEL, needs_model
 from forecast_core import predict, rows_for
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-MODEL = REPO_ROOT / "solarpower" / "models" / "extra_trees_oracle_weather.joblib"
 
 
 def _prepared():
@@ -25,6 +21,7 @@ def _prepared():
     return df
 
 
+@needs_model
 def test_matches_training_pipeline():
     """predict() on a 2025 daytime origin equals train_evaluate's own path."""
     artifact = joblib.load(MODEL)
@@ -48,6 +45,7 @@ def test_matches_training_pipeline():
     assert (pred >= 0).all() and (pred <= ft.PMAX_MW).all()
 
 
+@needs_model
 def test_night_origin_is_all_zero_future_night():
     """A late-evening origin whose future steps are all night → all-zero forecast."""
     artifact = joblib.load(MODEL)
@@ -93,6 +91,7 @@ def _fake_db(monkeypatch, mutate_after=None):
     return db, reads
 
 
+@needs_model
 def test_point_in_time_never_reads_future_actuals(monkeypatch):
     origin = pd.Timestamp("2025-06-15 08:00")
     db, reads = _fake_db(monkeypatch)

@@ -53,7 +53,7 @@ services:
 
   inference:
     image: tms/inference:latest
-    build: { context: .., dockerfile: tms-inference/Dockerfile }
+    build: { context: .., dockerfile: tms-inference/Dockerfile, args: { GIT_SHA: "${GIT_SHA:-unknown}" } }  # commit → model lineage
     environment:
       TMS_PG_DSN: postgresql://${TMS_PG_USER:-tms}:${TMS_PG_PASSWORD:-tms}@postgres:5432/${TMS_PG_DB:-tms}
       TMS_NATS_URL: nats://nats:4222

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from pathlib import Path
 
 import joblib
 import numpy as np
@@ -12,8 +11,7 @@ import datasets
 import features as ft
 import training
 from adapters import champion
-
-MODEL = Path(__file__).resolve().parents[2] / "solarpower" / "models" / "extra_trees_oracle_weather.joblib"
+from conftest import MODEL, needs_model
 
 
 def _records(start: str, end: str, curtailed=()) -> pd.DataFrame:
@@ -111,6 +109,7 @@ def test_tampered_dataset_file_is_refused(monkeypatch, tmp_path):
         datasets.load(ds["version"])
 
 
+@needs_model
 def test_check_artifact_contract():
     art = joblib.load(MODEL)
     training.check_artifact(art, 8)
@@ -166,3 +165,14 @@ def test_retrain_clones_champion_and_upload_is_graded_after_train_to(monkeypatch
     training._evaluate_upload("D", {"artifact_path": str(path), "version": "mv-D-up-x", "filename": "up.joblib"})
     assert pd.Timestamp(saved["holdout_from"]) > pd.Timestamp(train_to)
     assert saved["algo"] == "ExtraTreesRegressor" and "promoted" not in saved
+
+
+def test_code_commit_prefers_override_then_image_build(monkeypatch):
+    monkeypatch.delenv("TMS_CODE_COMMIT", raising=False)
+    monkeypatch.delenv("TMS_BUILD_COMMIT", raising=False)
+    assert training.code_commit() == "unknown"
+    monkeypatch.setenv("TMS_BUILD_COMMIT", "abc1234def56")
+    monkeypatch.setenv("TMS_CODE_COMMIT", "unknown")  # compose default must not hide the image's commit
+    assert training.code_commit() == "abc1234def56"
+    monkeypatch.setenv("TMS_CODE_COMMIT", "local-dirty")
+    assert training.code_commit() == "local-dirty"

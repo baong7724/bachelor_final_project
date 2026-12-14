@@ -57,9 +57,12 @@ weather-backfill:
 gen:
 	@echo "oapi-codegen + TS client generation — add when openapi.yaml stabilises"
 
+# Same checks as CI (.github/workflows/platform-ci.yml). Locally the champion artefact
+# must be present: TMS_REQUIRE_MODEL=1 turns its tests from "skipped" into failures.
 test:
-	cd ../tms-inference && ../../.venv/bin/python -m pytest -q test_forecast_core.py test_training.py && ../../.venv/bin/python weather.py && ../../.venv/bin/python training.py
-	for s in ingestion forecast reporting simulator; do (cd ../tms-$$s && go test ./...) || exit 1; done
+	cd ../tms-inference && TMS_REQUIRE_MODEL=1 ../../.venv/bin/python -m pytest -q && ../../.venv/bin/python weather.py && ../../.venv/bin/python training.py
+	for m in tms-platform/go-kernel tms-ingestion tms-forecast tms-reporting tms-gateway tms-simulator; do (cd ../$$m && go vet ./... && go test ./...) || exit 1; done
+	cd ../tms-web && npm run lint && npx tsc --noEmit && node --test lib/*.test.cjs components/*.test.cjs
 
 logs:
 	docker compose logs -f --tail=200
@@ -68,6 +71,11 @@ ps:
 	docker compose ps
 
 # --- Docker Swarm (persistence) ---
+# Commit the images are built from (-dirty when platform/ has uncommitted changes).
+# Passed to the inference build as GIT_SHA -> model_versions.code_commit, and used as
+# an immutable image tag next to :latest.
+GIT_SHA ?= $(shell sha=$$(git rev-parse --short=12 HEAD 2>/dev/null) && { git diff --quiet HEAD -- .. && echo $$sha || echo $$sha-dirty; } || echo unknown)
+export GIT_SHA
 STACK ?= tms
 PW ?=
 # Services that are built from source (have an image: tms/* in docker-compose.yml).
@@ -80,6 +88,7 @@ swarm-init:
 # image tags). Swarm then deploys the exact same tms/*:latest images.
 images build:
 	docker compose build $(SVC)
+	@for s in $(if $(SVC),$(SVC),$(SVCS)); do docker tag tms/$$s:latest tms/$$s:$(GIT_SHA) && echo ">> tms/$$s:$(GIT_SHA)"; done
 
 deploy: swarm-init images
 	set -a; [ -f .env ] && . ./.env; set +a; docker stack deploy -c docker-stack.yml $(STACK)
@@ -106,7 +115,8 @@ server-sync:
 	rsync -azR $(ROOT)/./SolarPower/dataset/processed_nha_may/plant_power_30p.csv $(SERVER):$(ROOT)/
 
 server-deploy: server-sync
-	ssh $(SERVER) 'cd $(ROOT)/platform/tms-deploy && docker compose build $(if $(SVC),$(SVC),$(SERVER_SVCS)) && \
+	ssh $(SERVER) 'cd $(ROOT)/platform/tms-deploy && GIT_SHA=$(GIT_SHA) docker compose build $(if $(SVC),$(SVC),$(SERVER_SVCS)) && \
+	  for s in $(if $(SVC),$(SVC),$(SERVER_SVCS)); do docker tag tms/$$s:latest tms/$$s:$(GIT_SHA); done && \
 	  set -a && . ./.env && set +a && docker stack deploy -c docker-stack.yml $(STACK) && \
 	  for s in $(if $(SVC),$(SVC),$(SERVER_SVCS)); do docker service update -d --image tms/$$s:latest --force $(STACK)_$$s; \
 	    if [ $$s = inference ]; then docker service update -d --image tms/inference:latest --force $(STACK)_trainer; fi; done'
