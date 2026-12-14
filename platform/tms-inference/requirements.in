@@ -1,0 +1,13 @@
+# Direct dependencies (edit here). requirements.txt is the pinned lock the image and CI install:
+#   uv pip compile requirements.in --python-version 3.11 -o requirements.txt
+#   uv pip compile requirements-dev.in --python-version 3.11 -o requirements-dev.txt
+# (first lock: --exclude-newer 2026-12-10, the date of the last server image build)
+fastapi>=0.115
+uvicorn[standard]>=0.30
+pydantic>=2.7
+pandas>=2.2
+numpy>=1.26
+scikit-learn>=1.5
+joblib>=1.4
+psycopg[binary]>=3.2
+nats-py>=2.7

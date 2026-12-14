@@ -1,0 +1,200 @@
+# CI for the Thác Mơ solar forecasting platform (platform/).
+#
+# Every push and pull request that touches platform/ runs the same checks that used to
+# be run by hand with `make test`, plus a migration check and the container builds:
+#   go        build, vet, test and go.mod tidiness of each Go module
+#   python    inference + trainer: pytest, the self-checks in weather.py / training.py,
+#             and an import check of the FastAPI app and the worker
+#   web       Next.js: eslint, tsc, node --test unit tests, production build
+#   migrations  0001..0011 applied twice to an empty TimescaleDB (must be idempotent)
+#   images    one Docker image per service, tagged with the git commit (never :latest);
+#             the inference image also bakes the commit in so every model it trains
+#             records it in model_versions.code_commit. Pushed to GHCR only from main.
+name: platform-ci
+
+on:
+  push:
+    branches: [main]
+    paths: ["platform/**", ".github/workflows/platform-ci.yml"]
+  pull_request:
+    paths: ["platform/**", ".github/workflows/platform-ci.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Research pipeline the inference service imports verbatim (features.py → train_evaluate.py).
+  # Public repo of the research group, pinned so CI is reproducible.
+  SOLARPOWER_REPO: https://gitlab.com/ngdvan/solarpower.git
+  SOLARPOWER_SHA: c64710299d2b67f963954a882a096ad98ec033fa
+
+jobs:
+  go:
+    name: go (${{ matrix.module }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module:
+          - tms-platform/go-kernel
+          - tms-ingestion
+          - tms-forecast
+          - tms-reporting
+          - tms-gateway
+          - tms-simulator
+    defaults:
+      run:
+        working-directory: platform/${{ matrix.module }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: platform/${{ matrix.module }}/go.mod
+          cache-dependency-path: platform/${{ matrix.module }}/go.sum
+      - name: go.mod is tidy
+        run: go mod tidy -diff
+      - run: go build ./...
+      - run: go vet ./...
+      - run: go test -count=1 ./...
+
+  python:
+    name: python (inference + trainer)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: platform/tms-inference
+    steps:
+      - uses: actions/checkout@v7
+      - name: Fetch research pipeline (solarpower @ pinned commit)
+        working-directory: .
+        run: |
+          git init -q solarpower
+          git -C solarpower fetch -q --depth 1 "$SOLARPOWER_REPO" "$SOLARPOWER_SHA"
+          git -C solarpower checkout -q FETCH_HEAD
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11" # same as the image (python:3.11-slim)
+          cache: pip
+          cache-dependency-path: |
+            platform/tms-inference/requirements.txt
+            platform/tms-inference/requirements-dev.txt
+      - name: Install pinned dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt
+      # The champion .joblib is not public: its 4 tests are reported as skipped here.
+      - name: pytest
+        run: python -m pytest -q -rs
+      - name: Self-checks
+        run: |
+          python weather.py
+          python training.py
+      - name: App and worker import
+        run: python -c "from main import _run_predict; import worker"
+
+  web:
+    name: web (Next.js)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: platform/tms-web
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22 # same as the image (node:22-alpine)
+          cache: npm
+          cache-dependency-path: platform/tms-web/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npm run lint
+      - run: npx tsc --noEmit
+      - name: Unit tests
+        run: node --test lib/*.test.cjs components/*.test.cjs
+      - run: npm run build
+
+  migrations:
+    name: db migrations
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: timescale/timescaledb:2.15.3-pg16 # same as docker-compose.yml
+        env:
+          POSTGRES_USER: tms
+          POSTGRES_PASSWORD: tms
+          POSTGRES_DB: tms
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tms -d tms"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      PGHOST: localhost
+      PGUSER: tms
+      PGPASSWORD: tms
+      PGDATABASE: tms
+    steps:
+      - uses: actions/checkout@v7
+      - name: Apply 0001..0011 twice (fresh DB, then re-run must be a no-op)
+        working-directory: platform/tms-deploy/db/migrations
+        run: |
+          for pass in 1 2; do
+            for f in 0*.sql; do
+              echo "::group::pass $pass $f"
+              psql -q -v ON_ERROR_STOP=1 -v pmax=40 -f "$f"
+              echo "::endgroup::"
+            done
+          done
+          psql -c "\dt"
+
+  images:
+    name: image (${{ matrix.svc }})
+    needs: [go, python, web, migrations]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        svc: [ingestion, inference, forecast, reporting, gateway, simulator, web]
+    env:
+      PUSH: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Image name and commit tag
+        id: meta
+        run: |
+          sha="${{ github.event.pull_request.head.sha || github.sha }}"
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+          echo "short=${sha::12}" >> "$GITHUB_OUTPUT"
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/tms-${{ matrix.svc }}" >> "$GITHUB_OUTPUT"
+          if [ "${{ matrix.svc }}" = web ]; then
+            echo "context=platform/tms-web" >> "$GITHUB_OUTPUT"
+          else
+            echo "context=platform" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: docker/setup-buildx-action@v4
+      - if: env.PUSH == 'true'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: ${{ steps.meta.outputs.context }}
+          file: platform/tms-${{ matrix.svc }}/Dockerfile
+          build-args: GIT_SHA=${{ steps.meta.outputs.short }}
+          tags: ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.short }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.meta.outputs.sha }}
+          push: ${{ env.PUSH == 'true' }}
+          cache-from: type=gha,scope=${{ matrix.svc }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.svc }}
+      - name: Summary
+        run: |
+          echo "### tms-${{ matrix.svc }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "\`${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.short }}\` (pushed: ${PUSH})" >> "$GITHUB_STEP_SUMMARY"

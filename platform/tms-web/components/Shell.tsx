@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTheme } from "next-themes";
-import { useEffect, useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import {
   LayoutDashboard, Database, LineChart, FileBarChart, Upload, Sun, Moon, SunMedium, Menu, X, Radio, Workflow,
 } from "lucide-react";
@@ -50,8 +50,10 @@ export function Shell({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const site = useSite();
   const active = nav.find((n) => (n.href === "/" ? path === "/" : path.startsWith(n.href)));
-  const [mobileOpen, setMobileOpen] = useState(false);
-  useEffect(() => { setMobileOpen(false); }, [path]);
+  // The drawer belongs to the page it was opened on: navigating closes it without an effect.
+  const [openedAt, setOpenedAt] = useState<string | null>(null);
+  const mobileOpen = openedAt === path;
+  const setMobileOpen = (open: boolean) => setOpenedAt(open ? path : null);
 
   // The plant's own page: no platform navigation, only who is sending and the theme switch.
   if (path.startsWith("/nha-may")) return (
@@ -149,10 +151,15 @@ function HealthPill() {
   );
 }
 
+const noSubscribe = () => () => {};
+// false during SSR and hydration, true afterwards: the theme is only known on the client.
+function useMounted() {
+  return useSyncExternalStore(noSubscribe, () => true, () => false);
+}
+
 function ThemeToggle() {
   const { resolvedTheme, setTheme } = useTheme();
-  const [mounted, setMounted] = useState(false);
-  useEffect(() => setMounted(true), []);
+  const mounted = useMounted();
   const dark = resolvedTheme === "dark";
   return (
     <button
