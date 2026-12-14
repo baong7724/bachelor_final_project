@@ -1,0 +1,190 @@
+# CD for the Thác Mơ solar forecasting platform: puts the images CI built for a commit
+# on the production server (Docker Swarm on a VPS) and checks the platform is healthy.
+#
+# Runs
+#   - automatically, called by platform-ci.yml after every job is green on main;
+#   - by hand (Actions → platform-cd → Run workflow) to redeploy or roll back to any
+#     commit whose images are in GHCR.
+# Off until the repository variable CD_ENABLED is "true" (Settings → Secrets and
+# variables → Actions → Variables). Secrets it needs: see platform/tms-deploy/CD.md.
+#
+# What it does
+#   1. picks the services whose code changed since the commit the server runs
+#      (Go module, go-kernel, or tms-inference; the trainer follows inference);
+#   2. refuses an automatic run when DB migrations or docker-stack.yml changed in
+#      between: those stay a manual `make migrate` / `make server-deploy`;
+#   3. over SSH with a dedicated deploy key, runs tms-deploy/scripts/cd-deploy.sh on
+#      the server: pull all images first, update services, /health smoke check,
+#      automatic rollback of everything it touched if a check fails;
+#   4. probes the public gateway from outside.
+name: platform-cd
+
+on:
+  workflow_call:
+    inputs:
+      sha:
+        description: Commit whose images to deploy
+        type: string
+        required: true
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit to deploy (empty = latest main). Must have images in GHCR.
+        type: string
+        required: false
+      services:
+        description: "Services, space-separated (empty = only what changed). e.g. gateway reporting"
+        type: string
+        required: false
+      force:
+        description: Deploy even if migrations or docker-stack.yml changed (apply them by hand first)
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: platform-cd-production
+  cancel-in-progress: false
+
+env:
+  ALL_SERVICES: ingestion inference forecast reporting gateway simulator
+  STACK: tms
+
+jobs:
+  deploy:
+    if: vars.CD_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Check secrets
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        run: |
+          missing=""
+          [ -n "$HOST" ]  || missing="$missing DEPLOY_HOST"
+          [ -n "$KEY" ]   || missing="$missing DEPLOY_SSH_KEY"
+          [ -n "$KNOWN" ] || missing="$missing DEPLOY_KNOWN_HOSTS"
+          [ -n "$TOKEN" ] || missing="$missing GHCR_PULL_TOKEN"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing secrets:$missing (see platform/tms-deploy/CD.md)"; exit 1
+          fi
+
+      - name: SSH setup (deploy key, pinned host key)
+        env:
+          KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          KNOWN: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          HOST: ${{ secrets.DEPLOY_HOST }}
+          USER_: ${{ secrets.DEPLOY_USER }}
+        run: |
+          install -m 700 -d ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/deploy && chmod 600 ~/.ssh/deploy
+          printf '%s\n' "$KNOWN" > ~/.ssh/known_hosts
+          cat > ~/.ssh/config <<EOF
+          Host prod
+            HostName $HOST
+            User ${USER_:-root}
+            IdentityFile ~/.ssh/deploy
+            IdentitiesOnly yes
+            StrictHostKeyChecking yes
+            ServerAliveInterval 15
+          EOF
+          ssh prod true
+
+      - name: Resolve commit and services
+        id: plan
+        env:
+          INPUT_SHA: ${{ inputs.sha }}
+          INPUT_SERVICES: ${{ inputs.services }}
+          FORCE: ${{ inputs.force || false }}
+        run: |
+          sha=$(git rev-parse --verify "${INPUT_SHA:-origin/main}^{commit}")
+          tag=${sha::12}
+          registry="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}"
+          echo "Deploying $sha"
+
+          paths_for() {
+            case "$1" in
+              inference) echo "platform/tms-inference" ;;
+              *) echo "platform/tms-$1 platform/tms-platform/go-kernel" ;;
+            esac
+          }
+
+          todo=""; known=""
+          for svc in $ALL_SERVICES; do
+            img=$(ssh prod "docker service inspect ${STACK}_$svc --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}'" | sed 's/@.*//')
+            cur=""
+            case "$img" in "$registry/tms-$svc:"*) cur=${img##*:} ;; esac
+            echo "  $svc: running ${img:-?}"
+            if [ -n "$cur" ] && git cat-file -e "$cur^{commit}" 2>/dev/null; then
+              known="$known $cur"
+              # shellcheck disable=SC2046
+              git diff --quiet "$cur" "$sha" -- $(paths_for "$svc") && continue
+            fi
+            todo="$todo $svc"   # changed, or not yet on a CI image
+          done
+          if [ -n "$INPUT_SERVICES" ]; then
+            for svc in $INPUT_SERVICES; do
+              case " $ALL_SERVICES " in *" $svc "*) ;; *) echo "::error::unknown service '$svc' (one of: $ALL_SERVICES)"; exit 1 ;; esac
+            done
+            todo="$INPUT_SERVICES"
+          fi
+          todo=$(echo $todo)
+
+          # Schema and stack config are not part of an image swap.
+          for cur in $(printf '%s\n' $known | sort -u); do
+            if ! git diff --quiet "$cur" "$sha" -- platform/tms-deploy/db/migrations platform/tms-deploy/docker-stack.yml; then
+              git diff --stat "$cur" "$sha" -- platform/tms-deploy/db/migrations platform/tms-deploy/docker-stack.yml
+              if [ "$FORCE" != "true" ]; then
+                echo "::error::Migrations or docker-stack.yml changed since ${cur}: run 'make migrate' / 'make server-deploy' by hand, then re-run platform-cd with force."
+                exit 1
+              fi
+            fi
+          done
+
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "registry=$registry" >> "$GITHUB_OUTPUT"
+          echo "services=$todo" >> "$GITHUB_OUTPUT"
+          echo "Services to update: ${todo:-none}"
+
+      - name: Log the server in to GHCR (read-only token)
+        if: steps.plan.outputs.services != ''
+        env:
+          TOKEN: ${{ secrets.GHCR_PULL_TOKEN }}
+        run: printf '%s' "$TOKEN" | ssh prod "docker login ghcr.io -u '${{ github.repository_owner }}' --password-stdin" >/dev/null
+
+      - name: Deploy on the server (pull, update, smoke check, rollback on failure)
+        if: steps.plan.outputs.services != ''
+        run: |
+          ssh prod "STACK=$STACK bash -s -- ${{ steps.plan.outputs.registry }} ${{ steps.plan.outputs.tag }} ${{ steps.plan.outputs.services }}" \
+            < platform/tms-deploy/scripts/cd-deploy.sh
+
+      - name: Smoke check from outside
+        env:
+          HOST: ${{ secrets.DEPLOY_HOST }}
+        run: |
+          for _ in $(seq 1 12); do
+            if curl -fsS -m 5 "http://$HOST:8080/health" >/dev/null && curl -fsS -m 5 "http://$HOST:8080/api/v1/site" >/dev/null; then
+              echo "gateway healthy"; exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::public gateway not healthy"; exit 1
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### Deploy ${{ steps.plan.outputs.tag || '?' }}"
+            echo "Services: \`${{ steps.plan.outputs.services || 'none' }}\` · result: ${{ job.status }}"
+          } >> "$GITHUB_STEP_SUMMARY"
