@@ -10,6 +10,8 @@
 #   images    one Docker image per service, tagged with the git commit (never :latest);
 #             the inference image also bakes the commit in so every model it trains
 #             records it in model_versions.code_commit. Pushed to GHCR only from main.
+#   deploy    on main, once everything above is green: platform-cd.yml rolls the server
+#             onto those images (only when the repository variable CD_ENABLED is "true").
 name: platform-ci
 
 on:
@@ -198,3 +200,11 @@ jobs:
         run: |
           echo "### tms-${{ matrix.svc }}" >> "$GITHUB_STEP_SUMMARY"
           echo "\`${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.short }}\` (pushed: ${PUSH})" >> "$GITHUB_STEP_SUMMARY"
+
+  deploy:
+    needs: [images]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && vars.CD_ENABLED == 'true'
+    uses: ./.github/workflows/platform-cd.yml
+    with:
+      sha: ${{ github.sha }}
+    secrets: inherit
