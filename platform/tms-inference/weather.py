@@ -86,7 +86,11 @@ def fetch_previous_runs(date_from: str, date_to: str, days=(1, 2, 3)) -> pd.Data
     return _finish(rows)
 
 
-def fetch_live(forecast_days: int = 3) -> pd.DataFrame:
+def fetch_live(forecast_days: int = 4, now: pd.Timestamp | None = None) -> pd.DataFrame:
+    """Current forecast. Open-Meteo counts forecast_days in UTC days, and before 07:00
+    plant time the UTC date is still yesterday: with 3 days the 06:39 bulletin ended at
+    05:00 of D+2, so the 07:30 D+2 issue always fell back to persistence. 4 days cover
+    the whole of D+2 at any hour."""
     body = _get("https://api.open-meteo.com/v1/forecast", {
         "latitude": ft.SITE_LAT, "longitude": ft.SITE_LON, "timezone": "UTC",
         "tilt": TILT, "azimuth": AZIMUTH, "hourly": ",".join(VARS),
@@ -95,7 +99,7 @@ def fetch_live(forecast_days: int = 3) -> pd.DataFrame:
     h = body["hourly"]
     idx = pd.DatetimeIndex(pd.to_datetime(h["time"])).tz_localize("UTC")
     raw = pd.DataFrame({col: h[v] for v, col in VARS.items()}, index=idx, dtype="float64")
-    now = pd.Timestamp.now(tz="UTC").floor("min")
+    now = (now or pd.Timestamp.now(tz="UTC")).floor("min")
     half = to_half_hourly(raw, idx.min(), idx.max() - pd.Timedelta(hours=1))
     half = half[half.index > now].dropna(subset=["ghi", "air_temp"])  # only true forecasts
     half["issued_at"] = now
