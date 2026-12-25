@@ -219,16 +219,27 @@ def model(version: str) -> dict | None:
     return None if df.empty else df.iloc[0].to_dict()
 
 
+class FileRemoved(ValueError):
+    """The model's record is kept but its file was removed (retention.py): it cannot run again."""
+
+
+def _require_file(version: str, path: str | None) -> None:
+    from adapters import champion
+    if path and not champion.resolve(path).exists():
+        raise FileRemoved(f"File của {version} đã được dọn: hồ sơ vẫn giữ nhưng không chạy lại được")
+
+
 def promote(version: str, actor: str = "system") -> dict:
     """Archive the current champion and promote `version` — atomically, audited."""
     with _connect() as conn, conn.cursor() as cur:
-        cur.execute("SELECT forecast_type, stage FROM model_versions WHERE version = %s FOR UPDATE", [version])
+        cur.execute("SELECT forecast_type, stage, artifact_path FROM model_versions WHERE version = %s FOR UPDATE", [version])
         row = cur.fetchone()
         if not row:
             raise ValueError(f"Không có model {version}")
-        ftype, stage = row
+        ftype, stage, path = row
         if stage == "champion":
             return {"version": version, "forecast_type": ftype, "previous": version}
+        _require_file(version, path)
         cur.execute("""UPDATE model_versions SET stage = 'retired', retired_at = now()
           WHERE forecast_type = %s AND stage = 'champion' RETURNING version""", [ftype])
         prev = cur.fetchone()
@@ -254,12 +265,14 @@ def set_stage(version: str, stage: str, actor: str = "system", reason: str | Non
     if not allowed:
         raise ValueError(f"Không chuyển được sang '{stage}'")
     with _connect() as conn, conn.cursor() as cur:
-        cur.execute("SELECT stage, forecast_type FROM model_versions WHERE version = %s FOR UPDATE", [version])
+        cur.execute("SELECT stage, forecast_type, artifact_path FROM model_versions WHERE version = %s FOR UPDATE", [version])
         row = cur.fetchone()
         if not row:
             raise ValueError(f"Không có model {version}")
         if row[0] not in allowed:
             raise ValueError(f"Model đang ở '{row[0]}', không chuyển được sang '{stage}'")
+        if stage in ("shadow", "candidate"):  # both end up issuing forecasts
+            _require_file(version, row[2])
         cur.execute("""UPDATE model_versions SET stage = %(s)s,
           shadow_since = CASE WHEN %(s)s = 'shadow' THEN now() ELSE shadow_since END,
           retired_at = CASE WHEN %(s)s = 'retired' THEN now() ELSE retired_at END,

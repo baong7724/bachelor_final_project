@@ -74,7 +74,10 @@ def load_version(version: str) -> dict:
     row = db.model(version)
     if not row or not row.get("artifact_path"):
         raise ValueError(f"Không có artifact cho model {version}")
-    return _load(str(resolve(row["artifact_path"])))
+    p = resolve(row["artifact_path"])
+    if not p.exists():
+        raise ValueError(f"File của {version} đã được dọn: hồ sơ vẫn giữ nhưng không chạy lại được")
+    return _load(str(p))
 
 
 def reload_cache() -> None:

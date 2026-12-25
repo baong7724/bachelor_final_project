@@ -7,11 +7,12 @@ import { useSearchParams } from "next/navigation";
 import { Cpu, CalendarClock, PackagePlus } from "lucide-react";
 import { Overview } from "./Overview";
 import { DatasetsView } from "./Datasets";
+import { Storage } from "./Storage";
 import { mape, pct, day, STAGE, JOB, family, verdict, shortIds, usePromoteAction, useStageAction } from "./shared";
 import {
   useModelVersions, useDatasetVersions, useTrainingJobs, useStartTraining, useUploadModel, useBounds, useSite,
   useSchedules, useSaveSchedule, scheduleCadence, productLabel, usePipelineSettings, useSavePipelineSettings, type PipelineSettings,
-  FORECAST_TYPES, type ModelVersion, type Schedule,
+  FORECAST_TYPES, useModelFiles, type ModelVersion, type Schedule,
 } from "@/lib/queries";
 import { PageTitle, Card, CardBody, CardHeader, Alert, EmptyState, Badge, Skeleton, Button, Field, Select, Input } from "@/lib/ui";
 import { fmtDateTime, fmtTime } from "@/lib/utils";
@@ -118,7 +119,7 @@ function Registry({ type }: { type: string }) {
   return q.isError ? <Alert>Không tải được phiên bản mô hình. <Button size="sm" variant="outline" onClick={() => q.refetch()}>Thử lại</Button></Alert>
     : q.isPending ? <Skeleton className="h-48 w-full" />
       : rows.length === 0 ? <EmptyState title="Chưa có phiên bản cho kỳ dự báo này" hint="Vào Huấn luyện để tạo phiên bản đầu tiên." />
-        : <Versions rows={rows} />;
+        : <div className="space-y-4"><Versions rows={rows} /><Storage /></div>;
 }
 
 /** Training split shown as a bar: learned days, then the last N days kept for testing. */
@@ -236,6 +237,7 @@ function Versions({ rows }: { rows: ModelVersion[] }) {
   const promote = usePromoteAction();
   const stage = useStageAction();
   const busy = !!promote.pendingVersion || !!stage.pendingVersion;
+  const files = useModelFiles();
   const { state, dispatch } = useTableState({ pageSize: 10, sortKey: "created_at", sortDir: "desc" }, "mo-hinh:models:v1");
   const texts = React.useMemo(() => new Map(rows.map((r) => [r.version, searchText([r.version, STAGE[r.stage as keyof typeof STAGE]?.label, r.dataset_name, r.dataset_version])])), [rows]);
   const search = React.useDeferredValue(state.search);
@@ -244,7 +246,10 @@ function Versions({ rows }: { rows: ModelVersion[] }) {
     { key: "version", header: "Phiên bản", sortable: true, render: (r) => <span className="break-all font-mono text-xs">{r.version}</span> },
     { key: "stage", header: "Vai trò", sortable: true, render: (r) => {
       const stage = STAGE[r.stage as keyof typeof STAGE];
-      return <Badge tone={stage?.tone}>{stage?.label ?? "Chưa rõ"}</Badge>;
+      return <div className="flex flex-wrap gap-1">
+        <Badge tone={stage?.tone}>{stage?.label ?? "Chưa rõ"}</Badge>
+        {files.get(r.version)?.present === false && <Badge>đã dọn file</Badge>}
+      </div>;
     } },
     { key: "__mape", header: "Sai số kiểm tra", className: "tabular-nums", render: (r) => <>
       {pct(mape(r))} {r.threshold_pass != null && <Badge tone={r.threshold_pass ? "ok" : "danger"}>{r.threshold_pass ? "Đạt ngưỡng" : "Vượt ngưỡng"}</Badge>}
@@ -267,7 +272,10 @@ function Versions({ rows }: { rows: ModelVersion[] }) {
         <p className="break-all">Mã dữ liệu: {r.dataset_version ?? "—"}</p>
         {r.parent_version && <p className="break-all">Phiên bản trước: {r.parent_version}</p>}
       </div>
-      {r.stage !== "champion" && <div className="mt-3 flex flex-wrap gap-2">
+      {files.get(r.version)?.present === false && <p className="mt-2 text-xs text-fg-muted">
+        {files.get(r.version)?.deleted_at ? `File đã dọn ngày ${day(files.get(r.version)?.deleted_at)}` : "Không còn file mô hình"}: hồ sơ vẫn giữ, nhưng không chạy lại hay khôi phục được.
+      </p>}
+      {r.stage !== "champion" && files.get(r.version)?.present !== false && <div className="mt-3 flex flex-wrap gap-2">
         {r.stage === "shadow"
           ? <Button size="sm" variant="ghost" disabled={busy} loading={stage.pendingVersion === r.version} onClick={() => stage.run(r.version, "candidate")}>Ngừng chạy song song</Button>
           : <Button size="sm" variant="ghost" disabled={busy} loading={stage.pendingVersion === r.version} onClick={() => stage.run(r.version, "shadow")}>Chạy song song</Button>}

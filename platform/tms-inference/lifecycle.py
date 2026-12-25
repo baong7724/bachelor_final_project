@@ -29,6 +29,8 @@ DEFAULTS = {
     },
     "gate": {"auto_promote": True, "margin": 0.1, "min_shadow_days": 14, "max_shadow_days": 30,
              "max_shadow_per_type": 3, "min_day_coverage": 0.8},
+    # Model files (retention.py): records are kept for good, only these files may be removed by hand.
+    "retention": {"stale_days": 30, "keep_retired": 3},
 }
 DRIFT_COLS = ["ghi", "cloud_opacity", "air_temp"]
 
@@ -61,6 +63,8 @@ def validate(s: dict) -> dict:
         (0 <= t["min_new_days"] <= 60, "triggers.min_new_days trong 0–60"),
         (3 <= t["mape"]["window_days"] <= 60 and t["mape"]["min_points"] >= 1, "triggers.mape không hợp lệ"),
         (0.05 <= t["drift"]["psi"] <= 2 and 3 <= t["drift"]["days"] <= 60, "triggers.drift không hợp lệ"),
+        (7 <= s["retention"]["stale_days"] <= 365, "retention.stale_days trong 7–365"),
+        (1 <= s["retention"]["keep_retired"] <= 20, "retention.keep_retired trong 1–20"),
     ]
     bad = [msg for ok, msg in checks if not ok]
     if bad:

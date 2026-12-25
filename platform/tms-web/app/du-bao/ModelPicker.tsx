@@ -6,7 +6,7 @@ import { SearchInput } from "@/components/DataTable";
 import { useSavedState } from "@/hooks/usePersisted";
 import { cn, fmtDate } from "@/lib/utils";
 import { matchesSearch, searchText } from "@/lib/search";
-import type { ModelVersion } from "@/lib/queries";
+import { useModelFiles, type ModelVersion } from "@/lib/queries";
 import { STAGE, mape, pct, family } from "../mo-hinh/shared";
 
 /** Groups shown as filters, in the order a comparison usually needs them: what runs now first. */
@@ -36,9 +36,14 @@ export function ModelPicker({ type, models, picked, onChange, official, onOffici
   const [query, setQuery] = React.useState("");
   const [more, setMore] = React.useState(false);
   const search = React.useDeferredValue(query);
+  const files = useModelFiles();
 
-  const sorted = React.useMemo(() => [...models].sort((a, b) =>
-    (ORDER[a.stage ?? ""] ?? 9) - (ORDER[b.stage ?? ""] ?? 9) || (b.created_at ?? b.version).localeCompare(a.created_at ?? a.version)), [models]);
+  // By role, then the ones that can still run, newest first.
+  const sorted = React.useMemo(() => {
+    const gone = (m: ModelVersion) => (files.get(m.version)?.present === false ? 1 : 0);
+    return [...models].sort((a, b) => (ORDER[a.stage ?? ""] ?? 9) - (ORDER[b.stage ?? ""] ?? 9) || gone(a) - gone(b)
+      || (b.created_at ?? b.version).localeCompare(a.created_at ?? a.version));
+  }, [models, files]);
   const texts = React.useMemo(() => new Map(sorted.map((m) => [m.version, searchText([
     m.version, STAGE[m.stage as keyof typeof STAGE]?.label, m.dataset_name, family(m),
   ])])), [sorted]);
@@ -113,21 +118,24 @@ export function ModelPicker({ type, models, picked, onChange, official, onOffici
           </li>
           {visible.map((m) => {
             const on = picked.includes(m.version);
+            const gone = files.get(m.version)?.present === false; // record kept, file removed: cannot run again
+            const locked = !on && (full || gone);
             const stage = STAGE[m.stage as keyof typeof STAGE];
             const err = mape(m);
             return (
               <li key={m.version}>
                 <label className={cn("grid cursor-pointer grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 px-3 py-2 text-sm hover:bg-surface-2/60",
-                  COLS, !on && full && "cursor-not-allowed opacity-50")}>
-                  <input type="checkbox" checked={on} disabled={!on && full} onChange={() => toggle(m.version)} className="row-span-2 sm:row-span-1" />
+                  COLS, locked && "cursor-not-allowed opacity-50")}>
+                  <input type="checkbox" checked={on} disabled={locked} onChange={() => toggle(m.version)} className="row-span-2 sm:row-span-1" />
                   <span className="min-w-0 truncate font-mono text-xs" title={m.version}>{m.version}</span>
                   <span className="justify-self-end sm:justify-self-start"><Badge tone={stage?.tone}>{stage?.label ?? m.stage}</Badge></span>
                   <span className={cn("col-start-2 text-xs tabular-nums sm:col-start-auto sm:text-sm", m.threshold_pass === false ? "text-danger" : "text-fg")}
                     title="Sai số trên các ngày kiểm tra lúc huấn luyện">
                     {err != null ? <>{pct(err)}<span className="sm:hidden"> kiểm tra</span></> : "chưa có sai số"}
                   </span>
-                  <span className="col-start-3 justify-self-end text-xs tabular-nums text-fg-muted sm:col-start-auto sm:justify-self-start" title={m.dataset_name ?? undefined}>
-                    {m.train_from && m.train_to ? `${monthYear(m.train_from)} – ${monthYear(m.train_to)}` : "—"}
+                  <span className="col-start-3 justify-self-end text-xs tabular-nums text-fg-muted sm:col-start-auto sm:justify-self-start"
+                    title={gone ? "File mô hình đã được dọn: hồ sơ vẫn giữ nhưng không chạy lại được" : m.dataset_name ?? undefined}>
+                    {gone ? "đã dọn file" : m.train_from && m.train_to ? `${monthYear(m.train_from)} – ${monthYear(m.train_to)}` : "—"}
                   </span>
                 </label>
               </li>

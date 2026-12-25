@@ -1,4 +1,5 @@
 "use client";
+import { useMemo } from "react";
 import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { apiGet, apiPost, apiSend, apiUpload } from "./api";
 import { toISODate } from "./datetime";
@@ -321,7 +322,7 @@ export type TriggerState = { official_n: number; official_mape: number | null; t
 export function useOnlineGate() {
   return useQuery({ queryKey: ["pipeline-online"], queryFn: () => apiGet<{ rows: OnlineRow[]; triggers: Record<string, TriggerState> }>("/api/v1/pipeline/online"), staleTime: 60_000, retry: false });
 }
-export type HistoryRow = { action: string; entity: string; at: string; detail: { from?: string | null; to?: string; actor?: string; reason?: string | null; previous?: string | null; forecast_type?: string } };
+export type HistoryRow = { action: string; entity: string; at: string; detail: { from?: string | null; to?: string; actor?: string; reason?: string | null; previous?: string | null; forecast_type?: string; bytes?: number | null } };
 export function useModelHistory() {
   return useQuery({ queryKey: ["model-history"], queryFn: () => apiGet<{ rows: HistoryRow[] }>("/api/v1/models/history"), staleTime: 30_000, retry: false });
 }
@@ -339,7 +340,7 @@ export function usePromote() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: (version: string) => apiPost<{ version: string; previous: string | null }>(`/api/v1/models/${version}/promote`, {}),
-    onSettled: () => { qc.invalidateQueries({ queryKey: ["model-versions"] }); qc.invalidateQueries({ queryKey: ["model-history"] }); qc.invalidateQueries({ queryKey: ["pipeline-online"] }); },
+    onSettled: () => { qc.invalidateQueries({ queryKey: ["model-versions"] }); qc.invalidateQueries({ queryKey: ["model-history"] }); qc.invalidateQueries({ queryKey: ["pipeline-online"] }); qc.invalidateQueries({ queryKey: ["model-storage"] }); },
   });
 }
 
@@ -347,7 +348,33 @@ export function useSetStage() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: ({ version, stage }: { version: string; stage: Stage }) => apiPost<{ version: string; from: Stage; to: Stage }>(`/api/v1/models/${version}/stage`, { stage }),
-    onSettled: () => { qc.invalidateQueries({ queryKey: ["model-versions"] }); qc.invalidateQueries({ queryKey: ["model-history"] }); qc.invalidateQueries({ queryKey: ["pipeline-online"] }); },
+    onSettled: () => { qc.invalidateQueries({ queryKey: ["model-versions"] }); qc.invalidateQueries({ queryKey: ["model-history"] }); qc.invalidateQueries({ queryKey: ["pipeline-online"] }); qc.invalidateQueries({ queryKey: ["model-storage"] }); },
+  });
+}
+
+/** A model's file on the registry volume. `reason` set: the retention rule lets it go. */
+export type ModelFile = {
+  version: string; forecast_type: string; stage: Stage; present: boolean; bytes: number | null; managed: boolean;
+  since: string | null; deleted_at: string | null; reason: string | null;
+};
+export type ModelStorage = {
+  policy: { stale_days: number; keep_retired: number }; disk: { total: number; free: number } | null;
+  datasets_bytes: number; rows: ModelFile[];
+};
+export function useModelStorage() {
+  return useQuery({ queryKey: ["model-storage"], queryFn: () => apiGet<ModelStorage>("/api/v1/models/storage"), staleTime: 60_000, retry: false });
+}
+const NO_FILES = new Map<string, ModelFile>();
+/** version → file state; empty until known (or on an older server), so nothing is hidden by mistake. */
+export function useModelFiles(): Map<string, ModelFile> {
+  const q = useModelStorage();
+  return useMemo(() => (q.data ? new Map(q.data.rows.map((r) => [r.version, r])) : NO_FILES), [q.data]);
+}
+export function useCleanupModels() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (versions: string[]) => apiPost<{ deleted: { version: string; bytes: number | null }[]; skipped: string[]; freed_bytes: number }>("/api/v1/models/storage/cleanup", { versions }),
+    onSettled: () => { qc.invalidateQueries({ queryKey: ["model-storage"] }); qc.invalidateQueries({ queryKey: ["model-history"] }); },
   });
 }
 
