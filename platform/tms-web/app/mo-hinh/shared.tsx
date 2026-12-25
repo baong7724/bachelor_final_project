@@ -7,6 +7,10 @@ export const mape = (m?: ModelVersion) => m?.metrics?.mape_daytime;
 export const pct = (v?: number | null) => (v != null ? `${nf2.format(v)}%` : "—");
 export const day = (v?: string | null) => (v ? fmtDateTime(v).slice(0, 10) : "—");
 export const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+/** "job 26c117e1-6210-4a5e-a0ac-dbaa782934f7" → "job 26c117e1": ids stay traceable without filling the line. */
+export const shortIds = (s?: string | null) => (s ?? "").replace(/\b([0-9a-f]{8})-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, "$1");
+/** Decimal in Vietnamese notation (0,1 not 0.1). */
+export const dec = (v: number | null | undefined, digits = 2) => (v == null ? "—" : new Intl.NumberFormat("vi-VN", { maximumFractionDigits: digits }).format(v));
 
 export const STAGE = {
   champion: { tone: "ok", label: "mô hình chính" },

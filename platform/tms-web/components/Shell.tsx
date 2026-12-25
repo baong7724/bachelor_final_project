@@ -4,10 +4,10 @@ import { usePathname } from "next/navigation";
 import { useTheme } from "next-themes";
 import { useState, useSyncExternalStore } from "react";
 import {
-  LayoutDashboard, Database, LineChart, FileBarChart, Upload, Sun, Moon, SunMedium, Menu, X, Radio, Workflow,
+  LayoutDashboard, Database, LineChart, FileBarChart, Upload, Sun, Moon, SunMedium, Menu, X, Radio, Workflow, WifiOff,
 } from "lucide-react";
 import { useSite, useHealth, fmtPmax } from "@/lib/queries";
-import { cn } from "@/lib/utils";
+import { cn, fmtTime } from "@/lib/utils";
 
 const groups = [
   { title: "Vận hành", items: [
@@ -118,7 +118,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
               <Menu className="h-5 w-5" />
             </button>
             <span className="hidden text-fg-muted md:inline-flex"><SunMedium className="h-5 w-5 text-brand" /></span>
-            <span className="text-sm font-medium text-fg-muted">{active?.label ?? "Tổng quan"}</span>
+            <span className="text-sm font-medium text-fg-muted">{active?.label}</span>
           </div>
           <div className="flex items-center gap-2 sm:gap-3">
             <HealthPill />
@@ -127,6 +127,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
           </div>
         </header>
         <main className="flex-1 p-4 md:p-6">
+          <OfflineNotice />
           <div className="mx-auto max-w-[1400px] animate-in">{children}</div>
         </main>
       </div>
@@ -135,8 +136,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
 }
 
 function HealthPill() {
-  const { data, isLoading } = useHealth();
-  const online = isLoading ? null : !!data;
+  const { online } = useHealth();
   return (
     <span
       className={cn(
@@ -148,6 +148,18 @@ function HealthPill() {
       <span className={cn("h-2 w-2 rounded-full", online == null ? "bg-fg-subtle" : online ? "bg-ok" : "bg-danger")} />
       <span className="hidden sm:inline">{online == null ? "Kết nối…" : online ? "Trực tuyến" : "Ngoại tuyến"}</span>
     </span>
+  );
+}
+
+/** Says plainly that figures may be stale while the gateway cannot be reached, instead of leaving empty cards. */
+function OfflineNotice() {
+  const { online, checkedAt } = useHealth();
+  if (online !== false) return null;
+  return (
+    <div role="status" className="mx-auto mb-4 flex max-w-[1400px] items-start gap-2 rounded-lg border border-danger/30 bg-danger-weak px-4 py-3 text-sm text-danger">
+      <WifiOff className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+      <span>Không kết nối được máy chủ dữ liệu{checkedAt ? ` (kiểm tra lúc ${fmtTime(new Date(checkedAt))})` : ""}. Số liệu trên trang có thể đã cũ; trang tự thử lại sau 30 giây.</span>
+    </div>
   );
 }
 

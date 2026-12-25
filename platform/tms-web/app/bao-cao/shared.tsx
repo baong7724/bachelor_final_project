@@ -1,10 +1,10 @@
 "use client";
 import * as React from "react";
 import { ResponsiveContainer, ComposedChart, Bar, Line, XAxis, YAxis, CartesianGrid, Tooltip, ReferenceLine, Cell, Legend } from "recharts";
-import { ChartWindow, SERIES } from "@/components/Chart";
+import { ChartWindow, ChartLegend, SERIES, type LegendItem } from "@/components/Chart";
 import { useSavedState } from "@/hooks/usePersisted";
 import { useDataEnd, type DailyReport } from "@/lib/queries";
-import { Badge } from "@/lib/ui";
+export { StatusBadge } from "@/components/StatusBadge";
 import { nf, nf2, todayISO, addDaysISO } from "@/lib/utils";
 
 export const tick = { fontSize: 11, fill: "var(--fg-subtle)" };
@@ -22,6 +22,7 @@ export function useRange(key: string, days: number) {
 
 export const TONE = { ok: "var(--ok)", danger: "var(--danger)", warn: "var(--warn)", muted: "var(--fg-subtle)", pred: SERIES.pred } as const;
 export type Tone = keyof typeof TONE;
+const TONE_LABEL: Record<Tone, string> = { ok: "Đạt ngưỡng", danger: "Vượt ngưỡng", warn: "Thiếu dự báo", muted: "Chưa chốt", pred: "" };
 
 /** Bars per x (coloured by `tone`), an optional line (e.g. 7-day mean, committed forecast) and threshold. */
 export function DayChart({ data, unit, threshold, height = 240, barName, lineName }: {
@@ -29,6 +30,12 @@ export function DayChart({ data, unit, threshold, height = 240, barName, lineNam
   unit: string; threshold?: number; height?: number; barName: string; lineName?: string;
 }) {
   const hasLine = data.some((d) => d.line != null);
+  // Bars are coloured by outcome, so the legend names the outcomes rather than one bar colour.
+  const legend: LegendItem[] = [
+    ...(Object.entries(TONE_LABEL) as [Tone, string][]).filter(([t]) => data.some((d) => d.y != null && (d.tone ?? "pred") === t))
+      .map(([t, label]) => ({ label: t === "pred" ? barName : label, color: TONE[t], kind: "square" as const })),
+    ...(hasLine && lineName ? [{ label: lineName, color: "var(--fg)", kind: "line" as const }] : []),
+  ];
   return (
     <ChartWindow data={data} size={62}>
       {(visible) => (
@@ -38,7 +45,7 @@ export function DayChart({ data, unit, threshold, height = 240, barName, lineNam
             <XAxis dataKey="x" tick={tick} tickLine={false} axisLine={{ stroke: "var(--chart-axis)" }} minTickGap={16} />
             <YAxis tick={tick} tickLine={false} axisLine={false} width={44} tickFormatter={(v) => nf.format(v as number)} />
             <Tooltip formatter={(v, name) => [v == null ? "—" : `${nf2.format(v as number)} ${unit}`, name]} contentStyle={tooltipStyle} cursor={{ fill: "var(--surface-2)" }} />
-            {hasLine && <Legend iconType="plainline" wrapperStyle={{ fontSize: 12, color: "var(--fg-muted)" }} />}
+            {legend.length > 1 && <Legend content={() => <ChartLegend items={legend} />} />}
             {threshold != null && <ReferenceLine y={threshold} stroke="var(--danger)" strokeDasharray="4 4" label={{ value: `ngưỡng ${nf.format(threshold)}${unit}`, position: "insideTopRight", fontSize: 11, fill: "var(--danger)" }} />}
             <Bar dataKey="y" name={barName} maxBarSize={44} radius={[3, 3, 0, 0]} isAnimationActive={false} legendType="square" fill={SERIES.pred}>
               {visible.map((d, i) => <Cell key={i} fill={TONE[d.tone ?? "pred"]} fillOpacity={d.tone === "muted" ? 0.45 : 1} />)}
@@ -82,16 +89,6 @@ export function biasText(mw: number | null | undefined) {
 export const biasHint = (mw: number | null | undefined) => (mw == null || Math.abs(mw) < 0.05 ? "không lệch hệ thống" : mw > 0 ? "dự báo cao hơn thực tế" : "dự báo thấp hơn thực tế");
 
 export const pctText = (v: number | null | undefined, digits = 2) => (v == null ? "—" : `${(digits ? nf2 : nf).format(v)}%`);
-
-export function StatusBadge({ r }: { r: Pick<DailyReport, "status" | "revision"> }) {
-  const [tone, label] = r.status === "final" ? (["ok", "chính thức"] as const) : r.status === "incomplete" ? (["warn", "thiếu dự báo"] as const) : (["default", "tạm tính"] as const);
-  return (
-    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
-      <Badge tone={tone}>{label}</Badge>
-      {r.revision > 1 && <span className="text-xs text-fg-muted">bản {r.revision}</span>}
-    </span>
-  );
-}
 
 /** Tone of one day: pass / fail / recorded gap / not graded yet. */
 export function dayTone(r: DailyReport | undefined): Tone {

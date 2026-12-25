@@ -3,13 +3,19 @@ import * as React from "react";
 import { useState } from "react";
 import { usePersisted } from "@/hooks/usePersisted";
 import { toast } from "sonner";
-import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { Upload, FileSpreadsheet, Cloud, ListChecks, Download, Satellite, Pause, Play, ClipboardPen } from "lucide-react";
 import { useIngestExcel, useIngestContract, useSourcesStatus, useFeeder } from "@/lib/queries";
 import { apiBase } from "@/lib/api";
 import { PageTitle, Card, CardBody, CardHeader, Button, Badge, Alert, Skeleton, Th, Td } from "@/lib/ui";
 import { nf, fmtDateTime, fmtRelative } from "@/lib/utils";
+
+const nf1 = new Intl.NumberFormat("vi-VN", { maximumFractionDigits: 1 });
+const noSubscribe = () => () => {};
+/** The address the plant's system posts to: this page's origin, known only in the browser. */
+function useApiOrigin() {
+  return React.useSyncExternalStore(noSubscribe, () => apiBase(), () => "https://<máy chủ>");
+}
 import { DateRangePicker } from "@/components/DataTable";
 
 type JobResult = { job_id?: string; rows_ok?: number; rows_rejected?: number; dataset_version?: string; late_days?: string[] };
@@ -26,7 +32,7 @@ export default function NhapLieu() {
     <div className="space-y-5">
       <PageTitle title="Nhập liệu & Nguồn" desc="Hệ thống của nhà máy gửi số liệu đo qua API mỗi 30 phút hoặc mỗi ngày một lần. Tệp Excel dùng để nạp lịch sử hoặc bổ sung khi API gián đoạn. Cả hai cùng một hợp đồng dữ liệu." />
       <Sources />
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-4 lg:grid-cols-2 [&>*]:min-w-0">
         <ExcelUpload />
         <ApiExample />
       </div>
@@ -65,7 +71,6 @@ function Sources() {
 }
 
 function ExcelUpload() {
-  const qc = useQueryClient();
   const [file, setFile] = useState<File | null>(null);
   const [drag, setDrag] = useState(false);
   const [job, setJob] = usePersisted("nhap-lieu:job:v2", isJobResult);
@@ -75,7 +80,6 @@ function ExcelUpload() {
     try {
       const j = await excel.mutateAsync(file);
       setJob({ job_id: j.job_id, rows_ok: j.rows_ok, rows_rejected: j.rows_rejected, dataset_version: j.dataset_version, late_days: j.late_days });
-      qc.invalidateQueries({ queryKey: ["dataset-versions"] });
       toast.success(`Đã nạp ${j.rows_ok ?? 0} dòng, ${j.rows_rejected ?? 0} dòng bị từ chối`);
     } catch (e) { toast.error(e instanceof Error ? e.message : String(e)); }
   }
@@ -91,7 +95,7 @@ function ExcelUpload() {
           <label className="mt-2 inline-block cursor-pointer rounded-lg border border-border bg-surface px-3 py-1.5 text-sm transition-colors hover:bg-surface-2">
             Chọn tệp<input type="file" accept=".csv,.xlsx" className="hidden" onChange={(e) => setFile(e.target.files?.[0] || null)} />
           </label>
-          {file && <div className="mt-2 text-xs text-fg-muted">{file.name}, {(file.size / 1024).toFixed(1)} KB</div>}
+          {file && <div className="mt-2 text-xs text-fg-muted">{file.name}, {nf1.format(file.size / 1024)} KB</div>}
         </div>
         <Button onClick={upload} loading={excel.isPending} className="w-full">Nạp tệp</Button>
         {job && <Alert tone={job.rows_rejected ? "warn" : "ok"}>
@@ -104,11 +108,12 @@ function ExcelUpload() {
 }
 
 function ApiExample() {
+  const origin = useApiOrigin();
   return (
     <Card>
       <CardHeader title="API gửi số liệu" desc="Cho SCADA, DCS gateway hoặc tác vụ ETL của nhà máy." icon={<Cloud className="h-4 w-4" />} />
       <CardBody className="space-y-3 text-sm">
-        <pre suppressHydrationWarning className="scroll-thin overflow-auto rounded-lg bg-surface-2 p-3 text-xs">{`curl -X POST ${apiBase()}/api/v1/ingest/measurements \\
+        <pre className="scroll-thin overflow-auto rounded-lg bg-surface-2 p-3 text-xs">{`curl -X POST ${origin}/api/v1/ingest/measurements \\
   -H 'X-API-Key: <khoá của nguồn>' \\
   -H 'Content-Type: application/json' \\
   -d '{"batch_id":"scada-2026-12-01T10:00",
@@ -154,7 +159,7 @@ function Contract() {
                       <Td className="text-fg-muted">{f.unit || "—"}</Td>
                       <Td>{f.required ? <Badge tone="accent">bắt buộc</Badge> : <span className="text-fg-subtle">không</span>}</Td>
                       <Td className="tabular-nums text-fg-muted">{range(f.min, f.max, f.name)}</Td>
-                      <Td className="whitespace-normal text-fg-muted">{f.desc}</Td>
+                      <Td className="min-w-56 whitespace-normal text-fg-muted">{f.desc}</Td>
                     </tr>
                   ))}
                 </tbody>
@@ -165,7 +170,7 @@ function Contract() {
   );
 }
 
-/** Demo only: the fake plant system — real weather + the plant's own measured output (synthesised after it ends). */
+/** The plant-side feed: the plant's SCADA output per period (estimated from similar periods outside the measured range) + Open-Meteo weather, sent through the public ingest API. */
 function Feeder() {
   const f = useFeeder();
   const s = f.data;
@@ -175,23 +180,23 @@ function Feeder() {
   if (f.isError) return null;
   return (
     <Card>
-      <CardHeader title="Nguồn mô phỏng (demo)" desc="Một hệ thống giả của nhà máy, gửi qua API ở trên mỗi 30 phút mà không cần kích hoạt. Thời tiết là số liệu thực tại vị trí nhà máy (Open-Meteo). Công suất là số đo thật của nhà máy cho đúng kỳ đó (SCADA 04/2024 – 12/2026); sau khi số đo hết, công suất được tổng hợp từ thời tiết bằng các kỳ tương tự trong số đo đó. Dùng để thử mất kết nối, gửi theo ngày, sửa và gửi lại số liệu."
+      <CardHeader title="Luồng số liệu của nhà máy" desc="Hệ thống thu thập phía nhà máy tự gửi số liệu qua API mỗi 30 phút, như mọi nguồn API khác. Công suất là số đo SCADA của nhà máy; ngoài khoảng có số đo, công suất được ước tính từ các kỳ có thời tiết tương tự. Thời tiết lấy từ Open-Meteo tại vị trí nhà máy. Các nút bên dưới dùng để kiểm thử mất kết nối, gửi theo ngày và gửi lại số liệu."
         action={s && <Badge tone={!s.configured ? "danger" : s.paused ? "warn" : "ok"}>{!s.configured ? "chưa có khoá API" : s.paused ? "đang ngắt" : "đang gửi"}</Badge>} />
       <CardBody className="space-y-4 text-sm">
         {!s ? <Skeleton className="h-16" /> : <>
           <dl className="grid gap-x-4 gap-y-1 sm:grid-cols-[auto_1fr]">
-            <dt className="text-fg-muted">Công suất thật</dt>
-            <dd>{s.plant_from && s.plant_to ? `${fmtDateTime(s.plant_from).slice(0, 10)} – ${fmtDateTime(s.plant_to).slice(0, 10)} (${nf.format(s.plant_rows)} kỳ)` : "không có tệp số đo, mọi kỳ là tổng hợp"}</dd>
-            <dt className="text-fg-muted">Tổng hợp sau đó</dt><dd>{nf.format(s.library_rows)} kỳ tương tự: {s.library}</dd>
+            <dt className="text-fg-muted">Số đo SCADA</dt>
+            <dd>{s.plant_from && s.plant_to ? `${fmtDateTime(s.plant_from).slice(0, 10)} – ${fmtDateTime(s.plant_to).slice(0, 10)} (${nf.format(s.plant_rows)} kỳ)` : "không có tệp số đo, mọi kỳ là ước tính"}</dd>
+            <dt className="text-fg-muted">Ước tính ngoài khoảng đo</dt><dd>từ {nf.format(s.library_rows)} kỳ tương tự: {s.library}</dd>
             <dt className="text-fg-muted">Đã gửi từ khi khởi động</dt>
-            <dd>{s.pushes} lô · {nf.format(s.sent?.real ?? 0)} kỳ số đo thật, {nf.format(s.sent?.synthetic ?? 0)} kỳ tổng hợp{s.sent?.manual ? `, ${s.sent.manual} kỳ nhập tay qua cổng nhà máy` : ""}</dd>
+            <dd>{s.pushes} lô · {nf.format(s.sent?.real ?? 0)} kỳ số đo SCADA, {nf.format(s.sent?.synthetic ?? 0)} kỳ ước tính{s.sent?.manual ? `, ${s.sent.manual} kỳ nhập tay qua cổng nhà máy` : ""}</dd>
             <dt className="text-fg-muted">Tiến độ</dt>
             <dd>Lịch sử từ {fmtDateTime(s.start).slice(0, 10)}{s.last_ts ? `, đã gửi đến kỳ ${fmtDateTime(s.last_ts).slice(0, 16)}` : ""}{s.resending ? ` · đang gửi lại ngày ${s.resending}` : ""}</dd>
           </dl>
           {s.last_error && <Alert>Lần gửi gần nhất lỗi: {s.last_error}</Alert>}
           <div className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" disabled={!s.configured} loading={f.control.isPending}
-              onClick={() => send({ action: s.paused ? "resume" : "pause" }, s.paused ? "Đã nối lại, phần bị thiếu sẽ được gửi bù" : "Đã ngắt kết nối giả")}>
+              onClick={() => send({ action: s.paused ? "resume" : "pause" }, s.paused ? "Đã nối lại, phần bị thiếu sẽ được gửi bù" : "Đã tạm ngắt kết nối")}>
               {s.paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}{s.paused ? "Nối lại" : "Ngắt kết nối"}
             </Button>
             <Button size="sm" variant="ghost" disabled={!s.configured}

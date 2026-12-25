@@ -9,17 +9,13 @@ import { useFeeder, useFeederSubmit, feederDraft, useIngestContract, useMeasurem
 import { Card, CardBody, CardHeader, Alert, Skeleton, Button, Input } from "@/lib/ui";
 import { fmtDate, fmtTime } from "@/lib/datetime";
 import { nf2, cn } from "@/lib/utils";
+import { useNow } from "@/hooks/useNow";
 import { SLOTS, CURTAIL, slotMs, endMs, slotEnd, plantDay, openSlot, check, payload, type ContractField, type Row } from "@/lib/plantForm";
 
 const NOT_WEATHER = new Set(["ts", "p_thuc_phat_mw", "cos_zenith", CURTAIL]);
 const EMPTY: Row = {};
 const span = (ts: string) => `${ts.slice(11)}–${slotEnd(ts.slice(11))}`;
 
-function useNow(ms = 15_000) {
-  const [now, setNow] = React.useState(() => Date.now());
-  React.useEffect(() => { const t = setInterval(() => setNow(Date.now()), ms); return () => clearInterval(t); }, [ms]);
-  return now;
-}
 
 type SlotState = { ts: string; p: number | null; curtailed: boolean; handAt: string | null };
 
@@ -39,7 +35,12 @@ function useToday(day: string) {
 }
 
 export default function PlantPortal() {
-  const now = useNow();
+  // The clock is only read in the browser: a server-rendered period would not match the one the operator lives in.
+  const now = useNow(15_000);
+  return now == null ? <Skeleton className="h-[26rem] w-full" /> : <Portal now={now} />;
+}
+
+function Portal({ now }: { now: number }) {
   const open = openSlot(now);
   const day = plantDay(now);
   const { slots, feeder, loading } = useToday(day);

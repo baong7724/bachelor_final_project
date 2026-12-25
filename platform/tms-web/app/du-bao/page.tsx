@@ -6,7 +6,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { usePersisted, useSavedState } from "@/hooks/usePersisted";
 import { useToday } from "@/hooks/useNow";
 import {
-  useSite, useSeries, useLeaderboard, useModelVersions, useBacktest, useCompare, PRODUCTS, productLabel, thresholdOf,
+  useSite, useSeries, useLeaderboard, useModelVersions, useBacktest, useCompare, PRODUCTS, productLabel, productHint, thresholdOf,
 } from "@/lib/queries";
 import { PageTitle, Card, CardBody, CardHeader, Button, Field, Select, EmptyState, Badge, Alert, Skeleton } from "@/lib/ui";
 import { LiveChart, MODEL_COLORS } from "@/components/Chart";
@@ -56,7 +56,7 @@ export default function DuBao() {
 
       <div className="flex flex-wrap items-end gap-3 pt-2">
         <div className="mr-auto"><h2 className="text-base font-semibold">Xem chi tiết một ngày</h2>
-          <p className="text-sm text-fg-muted">{PRODUCTS.find((p) => p.v === type)?.hint}. {type === "D" ? "Mỗi mốc lấy bản phát hành mới nhất trước mốc đó." : "Mỗi đường là bản phát hành cuối cùng trước 15:00 hôm phát hành."}</p></div>
+          <p className="text-sm text-fg-muted">{productHint(type)}. {type === "D" ? "Mỗi mốc lấy bản phát hành mới nhất trước mốc đó." : "Mỗi đường là bản phát hành cuối cùng trước 15:00 hôm phát hành."}</p></div>
         <Field label="Ngày được dự báo"><DatePicker value={date} onChange={setDate} /></Field>
       </div>
 

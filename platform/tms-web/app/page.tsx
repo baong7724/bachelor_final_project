@@ -6,7 +6,9 @@ import {
   useSite, useMeasurements, useSeries, useDailyReports, useSourcesStatus, useSchedules, useWeatherCoverage, useModelVersions,
   PRODUCTS, thresholdOf, fmtPmax,
 } from "@/lib/queries";
-import { PageTitle, Card, CardBody, CardHeader, Badge, Button, Skeleton } from "@/lib/ui";
+import { PageTitle, Card, CardBody, CardHeader, Badge, Skeleton } from "@/lib/ui";
+import { buttonClass } from "@/lib/button";
+import { StatusBadge } from "@/components/StatusBadge";
 import { nf2, nf0, fmtTime, fmtDate, fmtDateTime, fmtRelative, addDaysISO } from "@/lib/utils";
 import { runningMape } from "@/lib/series";
 import { useNow, useToday } from "@/hooks/useNow";
@@ -30,8 +32,8 @@ export default function Home() {
             <div className="mt-1 text-sm text-fg-muted">{latest ? `${nf0.format(((latest.p_thuc_phat_mw as number) / site.pmax_mw) * 100)}% công suất định mức, kỳ bắt đầu ${fmtTime(latest.ts)}` : "Chưa nhận số liệu hôm nay"}</div>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Link href="/truc-tiep"><Button><Radio className="h-4 w-4" />Xem trực tiếp</Button></Link>
-            <Link href="/bao-cao"><Button variant="outline"><FileBarChart className="h-4 w-4" />Báo cáo ngày</Button></Link>
+            <Link href="/truc-tiep" className={buttonClass()}><Radio className="h-4 w-4" />Xem trực tiếp</Link>
+            <Link href="/bao-cao" className={buttonClass({ variant: "outline" })}><FileBarChart className="h-4 w-4" />Báo cáo ngày</Link>
           </div>
         </CardBody>
       </Card>
@@ -82,7 +84,7 @@ function Yesterday({ date }: { date: string }) {
                   <span className="flex items-center gap-3 tabular-nums">
                     {r.mape != null ? `${nf2.format(r.mape)}%` : "chưa chấm"}
                     {r.pass != null && <Badge tone={r.pass ? "ok" : "danger"}>{r.pass ? "đạt" : "vượt"}</Badge>}
-                    <Badge>{r.status === "final" ? "chính thức" : "tạm tính"}</Badge>
+                    <StatusBadge r={r} />
                   </span>
                 )}
               </div>
@@ -123,7 +125,7 @@ function SystemStatus() {
         <div className="divide-y divide-border">
           {item("Lần phát hành tiếp theo", nextIssue ? fmtTime(nextIssue) : "—")}
           {item("Lần chốt báo cáo gần nhất", lastClose ? fmtDateTime(lastClose).slice(0, 16) : "chưa có")}
-          {item("Việc tự động bị lỗi", failing.length ? <Link href="/mo-hinh?tab=lich" className="text-danger underline">{failing.length} lịch</Link> : "không có")}
+          {item("Việc tự động bị lỗi", failing.length ? <Link href="/mo-hinh?tab=tu-dong" className="text-danger underline">{failing.length} lịch</Link> : "không có")}
         </div>
         {changed.length > 0 && <p className="pt-3 text-xs text-fg-muted md:col-span-2">
           Mô hình đứng sau dự báo hệ thống đã được thay ngày {[...new Set(changed.map((m) => fmtDate(m.promoted_at!)))].join(", ")}.{" "}

@@ -7,7 +7,7 @@ import { useSearchParams } from "next/navigation";
 import { Cpu, CalendarClock, PackagePlus } from "lucide-react";
 import { Overview } from "./Overview";
 import { DatasetsView } from "./Datasets";
-import { mape, pct, day, STAGE, JOB, family, verdict, usePromoteAction, useStageAction } from "./shared";
+import { mape, pct, day, STAGE, JOB, family, verdict, shortIds, usePromoteAction, useStageAction } from "./shared";
 import {
   useModelVersions, useDatasetVersions, useTrainingJobs, useStartTraining, useUploadModel, useBounds, useSite,
   useSchedules, useSaveSchedule, scheduleCadence, productLabel, usePipelineSettings, useSavePipelineSettings, type PipelineSettings,
@@ -47,7 +47,7 @@ function Workspace() {
 
   return (
     <div className="min-w-0 space-y-5">
-      <PageTitle title="Mô hình & MLOps" desc="Quản lý mô hình dự báo công suất Thác Mơ: theo dõi sai số, huấn luyện lại khi có số liệu mới và quyết định khi nào đổi mô hình chính."
+      <PageTitle title="Mô hình & MLOps" desc="Quản lý mô hình dự báo công suất của nhà máy: theo dõi sai số, huấn luyện lại khi có số liệu mới và quyết định khi nào đổi mô hình chính."
         right={<Field label="Kỳ dự báo"><Select value={type} onChange={(e) => {
           setType(e.target.value);
           window.history.pushState(null, "", href(view, e.target.value));
@@ -371,7 +371,7 @@ function Schedules({ type }: { type: string }) {
                   <td className="pr-3 tabular-nums text-fg-muted">{s.next_at ? fmtTime(s.next_at) : "—"}</td>
                   <td className="max-w-sm pr-3">
                     {s.last_status ? <Badge tone={LAST_TONE[s.last_status]}>{LAST_LABEL[s.last_status]}</Badge> : <Badge>chưa chạy</Badge>}
-                    <span className="mt-1 block text-xs text-fg-muted">{s.last_run_at ? fmtDateTime(s.last_run_at).slice(0, 16) : ""} {s.last_message ?? ""}</span>
+                    <span className="mt-1 block text-xs text-fg-muted">{s.last_run_at ? fmtDateTime(s.last_run_at).slice(0, 16) : ""} {shortIds(s.last_message)}</span>
                   </td>
                   <td className="pr-3"><input type="checkbox" aria-label={"Bật lịch " + KIND_LABEL[s.kind] + " " + (s.forecast_type ?? "")} disabled={save.isPending} checked={s.enabled} onChange={(e) => act(save.mutateAsync({ ...s, enabled: e.target.checked }), e.target.checked ? "Đã bật" : "Đã tắt")} /></td>
                 </tr>
