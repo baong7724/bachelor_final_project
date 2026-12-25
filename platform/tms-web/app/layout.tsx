@@ -4,7 +4,8 @@ import { Providers } from "@/components/Providers";
 import { Shell } from "@/components/Shell";
 
 export const metadata: Metadata = {
-  title: "Dự báo công suất điện mặt trời",
+  // Each section names itself in the browser tab: "Trực tiếp · Dự báo điện mặt trời".
+  title: { default: "Tổng quan · Dự báo điện mặt trời", template: "%s · Dự báo điện mặt trời" },
   description: "Nền tảng dự báo công suất & MLOps cho nhà máy điện mặt trời",
 };
 

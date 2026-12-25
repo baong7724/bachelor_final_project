@@ -174,6 +174,10 @@ export const PRODUCTS = [
   { v: "D2", label: "Ngày kia", hint: "cả ngày kia, phát hành 07:30 và 14:30" },
 ] as const;
 export const productLabel = (v: string) => PRODUCTS.find((p) => p.v === v)?.label ?? v;
+/** A product's timing as a sentence ("Cả ngày mai, phát hành 07:30 và 14:30"). */
+export const productHint = (v: string) => { const h = PRODUCTS.find((p) => p.v === v)?.hint ?? ""; return h.charAt(0).toUpperCase() + h.slice(1); };
+/** Weather providers as their owners write them. */
+export const providerLabel = (p: string) => ({ openmeteo: "Open-Meteo", solcast: "Solcast", solcast_replay: "Solcast" } as Record<string, string>)[p.replace(/^forecast:/, "")] ?? p;
 export const FORECAST_TYPES: { v: string; label: string }[] = PRODUCTS.map((p) => ({ v: p.v, label: `${p.label} (${p.v})` }));
 
 const STALE = 60_000;
@@ -191,8 +195,10 @@ export function useSite() {
 
 export const thresholdOf = (s: Site, type: string) => (type === "D" ? s.mape_threshold_intraday : s.mape_threshold_ahead);
 
+const boundsQuery = { queryKey: ["bounds"], queryFn: () => apiGet<Bounds>("/api/v1/measurements/bounds"), retry: false } as const;
+
 export function useBounds() {
-  return useQuery({ queryKey: ["bounds"], queryFn: () => apiGet<Bounds>("/api/v1/measurements/bounds"), staleTime: STALE, retry: false });
+  return useQuery({ ...boundsQuery, staleTime: STALE });
 }
 
 /** Last day (VN, yyyy-MM-dd) with plant data. */
@@ -201,13 +207,10 @@ export function useDataEnd() {
   return to ? toISODate(to) : undefined;
 }
 
+/** Gateway reachability: polls the same request as useBounds (one cache entry), which keeps the data range fresh too. */
 export function useHealth() {
-  return useQuery({
-    queryKey: ["health"],
-    queryFn: () => apiGet("/api/v1/measurements/bounds").then(() => true),
-    refetchInterval: 30_000,
-    retry: false,
-  });
+  const q = useQuery({ ...boundsQuery, refetchInterval: 30_000 });
+  return { online: q.isPending ? null : !q.isError, checkedAt: q.dataUpdatedAt || q.errorUpdatedAt };
 }
 
 export function useMeasurements(from: string, to: string, enabled: boolean, refetchInterval?: number) {
@@ -515,12 +518,15 @@ export function useIngestContract() {
 }
 
 export function useIngestExcel() {
+  const qc = useQueryClient();
   return useMutation({
     mutationFn: (file: File) => {
       const fd = new FormData();
       fd.append("file", file);
       return apiUpload<{ job_id?: string; rows_ok?: number; rows_rejected?: number; dataset_version?: string; late_days?: string[] }>("/api/v1/ingest/excel", fd);
     },
+    // New rows can move the data range, today's counts and closed days (re-closed as a new revision).
+    onSuccess: () => ["measurements", "bounds", "sources", "ingest-jobs", "daily-reports", "dataset-versions"].forEach((k) => qc.invalidateQueries({ queryKey: [k] })),
   });
 }
 

@@ -8,7 +8,7 @@ import {
 import { Card, CardBody, CardHeader, Badge, Alert, Button, Skeleton, Field, Select } from "@/lib/ui";
 import { fmtDateTime } from "@/lib/utils";
 import { fmtDate } from "@/lib/datetime";
-import { mape, pct, day, family, verdict, JOB, STAGE, usePromoteAction, useStageAction } from "./shared";
+import { mape, pct, day, family, verdict, dec, shortIds, JOB, STAGE, usePromoteAction, useStageAction } from "./shared";
 
 const ACTOR: Record<string, string> = { ui: "người dùng", "online-gate": "cổng trực tuyến", "offline-gate": "cổng offline", auto: "tự động", system: "hệ thống" };
 
@@ -67,12 +67,12 @@ export function Overview({ type, site, models, jobs, schedules, bounds }: {
         <CardHeader title="Khi nào hệ thống tự huấn luyện lại" desc="Mỗi lần kích hoạt tạo một ứng viên trên dữ liệu theo chính sách; không bao giờ đổi mô hình chính ngay." />
         <CardBody className="space-y-2 text-sm">
           <Trigger on={!!weekly?.enabled} label="Định kỳ" value={weekly ? `${scheduleCadence(weekly)}${weekly.next_at ? `, lần tới ${fmtDateTime(weekly.next_at).slice(0, 16)}` : ""}` : "chưa có lịch"}
-            note={weekly?.last_message ?? undefined} />
+            note={shortIds(weekly?.last_message) || undefined} />
           <Trigger on={!!settings?.triggers.mape.enabled} label="Sai số chính thức vượt ngưỡng"
             value={trig?.official_mape != null ? `${settings?.triggers.mape.window_days ?? 7} ngày gần nhất ${pct(trig.official_mape)} / ngưỡng ${trig.threshold}%` : "chưa có báo cáo đã chốt"}
             alarm={trig?.official_mape != null && trig.official_mape > trig.threshold} />
           <Trigger on={!!settings?.triggers.drift.enabled} label="Thời tiết khác dữ liệu đã học"
-            value={worstPsi ? `PSI lớn nhất ${worstPsi[0]} = ${worstPsi[1].toFixed(2)} / ngưỡng ${settings?.triggers.drift.psi}` : "mô hình chính chưa có phiên bản dữ liệu đóng băng"}
+            value={worstPsi ? `PSI lớn nhất ${worstPsi[0]} = ${dec(worstPsi[1])} / ngưỡng ${dec(settings?.triggers.drift.psi)}` : "mô hình chính chưa có phiên bản dữ liệu đóng băng"}
             alarm={!!worstPsi && worstPsi[1] > (settings?.triggers.drift.psi ?? 1)} />
           <p className="text-xs text-fg-muted">Dữ liệu: {settings?.policy.kind === "sliding" ? `${settings.policy.months} tháng gần nhất` : "toàn bộ số liệu"}; cần ít nhất {settings?.triggers.min_new_days ?? "…"} ngày số liệu mới. Mốc mới nhất: {bounds.data?.to ? fmtDateTime(bounds.data.to).slice(0, 16) : "—"}.</p>
           <Link href={href("tu-dong")} className="inline-block font-medium underline">Chỉnh tự động hoá</Link>
@@ -138,7 +138,7 @@ function ShadowCard({ m, g }: { m: ModelVersion; g?: OnlineRow }) {
         <div className="h-full bg-brand" style={{ width: `${progress}%` }} />
       </div>
       <p className="mt-1 tabular-nums text-fg-muted">{g.days}/{g.min_days} ngày · hạn {fmtDate(g.expires_at)}</p>
-      <p className="mt-1 tabular-nums">Song song <strong>{pct(g.mape)}</strong> · chính thức {pct(g.official_mape)} <span className="text-fg-muted">(cần thấp hơn ≥ {g.margin} điểm)</span></p>
+      <p className="mt-1 tabular-nums">Song song <strong>{pct(g.mape)}</strong> · chính thức {pct(g.official_mape)} <span className="text-fg-muted">(cần thấp hơn ít nhất {dec(g.margin)} điểm)</span></p>
       <Badge className="mt-1" tone={VERDICT[g.verdict].tone}>{VERDICT[g.verdict].text}</Badge>
     </> : <p className="mt-1 text-fg-muted">Từ {m.shadow_since ? fmtDateTime(m.shadow_since).slice(0, 10) : "—"}</p>}
     <div className="mt-1.5 flex flex-wrap gap-1">

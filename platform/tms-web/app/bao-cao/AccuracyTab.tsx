@@ -135,7 +135,7 @@ function DayTicks({ days }: { days: string[] }) {
     <div className="flex items-start gap-3">
       <span className="w-20 shrink-0" />
       <div className="flex min-w-0 flex-1 gap-px">
-        {days.map((d, i) => <span key={d} className="relative min-w-0 flex-1">{i % step === 0 && <span className="absolute left-0 whitespace-nowrap text-[11px] tabular-nums text-fg-subtle">{dmy(d).slice(0, 5)}</span>}</span>)}
+        {days.map((d, i) => <span key={d} className="relative min-w-0 flex-1">{i % step === 0 && <span className={cn("absolute left-0 whitespace-nowrap text-[11px] tabular-nums text-fg-subtle", i % (2 * step) !== 0 && "hidden sm:inline")}>{dmy(d).slice(0, 5)}</span>}</span>)}
       </div>
     </div>
   );

@@ -75,12 +75,17 @@ type Run struct {
 	NActual         int        `json:"n_actual"`
 }
 
-// runCols includes how many steps already have an observed actual.
+// runCols includes how many steps already have an observed actual. forecasts and measurements are
+// hypertables on time: without a time bound, counting one run probes every chunk of both tables
+// (a list of 500 runs took seconds). A run's steps lie after its origin, within its horizon; the
+// two-day margin on each side keeps that true for any product while TimescaleDB skips the other chunks.
 const runCols = `r.id::text, r.forecast_type, r.origin_ts, r.model_version, r.weather_source, r.status,
   r.error, r.trigger, r.horizon_steps, r.weather_issued_at, r.data_cutoff_at, r.created_at, r.finished_at,
   r.purpose, r.slot_ts, r.fallback_reason,
   (SELECT count(*) FROM forecasts fx JOIN measurements m ON m.ts=fx.valid_ts AND m.is_observed
-   WHERE fx.run_id=r.id AND m.p_thuc_phat_mw IS NOT NULL)::int`
+   WHERE fx.run_id=r.id AND m.p_thuc_phat_mw IS NOT NULL
+     AND fx.valid_ts > r.origin_ts - interval '2 days'
+     AND fx.valid_ts <= r.origin_ts + coalesce(r.horizon_steps, 336) * interval '30 minutes' + interval '2 days')::int`
 
 func scanRun(row pgx.Row) (Run, error) {
 	var r Run

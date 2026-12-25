@@ -5,7 +5,7 @@ import { CalendarRange, Database, Download } from "lucide-react";
 import { useMeasurements, useBounds, type Measurement } from "@/lib/queries";
 import { PageTitle, Card, CardBody, CardHeader, Button, Badge, Alert, EmptyState, Skeleton } from "@/lib/ui";
 import { TimeSeriesChart, SERIES } from "@/components/Chart";
-import { nf, nf2, fmtDateTime, VN_TZ } from "@/lib/utils";
+import { nf, nf2, fmtDateTime, fmtDateShort, fmtTime } from "@/lib/utils";
 import { DataTable, FilterBar, SearchInput, DateRangePicker, type Column } from "@/components/DataTable";
 import { tableReducer, sortRows, type TableState } from "@/hooks/useTable";
 import { todayISO, addDaysISO, toISODate } from "@/lib/datetime";
@@ -51,7 +51,7 @@ export default function DuLieu() {
   }, [sorted, page, state.pageSize]);
 
   const chartData = React.useMemo(() => rawRows.map((r) => ({
-    t: fmtDateTime(r.ts),
+    t: `${fmtDateShort(r.ts)} ${fmtTime(r.ts)}`,
     p: r.p_thuc_phat_mw,
   })), [rawRows]);
 
@@ -75,7 +75,7 @@ export default function DuLieu() {
     <div className="space-y-5">
       <PageTitle
         title="Dữ liệu"
-        desc={`Sản lượng thực phát và biến thời tiết — múi giờ ${VN_TZ} · định dạng dd/MM/yyyy HH:mm:ss`}
+        desc="Công suất thực phát và bức xạ mỗi kỳ 30 phút mà nhà máy đã gửi. Chọn khoảng ngày để xem, tải CSV hoặc tạo phiên bản dữ liệu huấn luyện."
         right={bounds.data?.count ? <Badge tone="accent">{nf.format(bounds.data.count)} điểm</Badge> : null}
       />
 

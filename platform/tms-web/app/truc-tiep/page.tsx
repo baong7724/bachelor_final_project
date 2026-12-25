@@ -5,7 +5,7 @@ import { CalendarClock, Activity, CloudSun, ListChecks } from "lucide-react";
 import { useSavedState } from "@/hooks/usePersisted";
 import { useNow, useToday } from "@/hooks/useNow";
 import {
-  useSite, useMeasurements, useSeries, useSchedules, useSourcesStatus, useWeatherCoverage, useIngestJobs, useRunsSince, useModelVersions, productLabel, thresholdOf,
+  useSite, useMeasurements, useSeries, useSchedules, useSourcesStatus, useWeatherCoverage, useIngestJobs, useRunsSince, useModelVersions, productLabel, productHint, providerLabel, thresholdOf,
   PRODUCTS, type Purpose,
   type SeriesPoint,
 } from "@/lib/queries";
@@ -128,7 +128,7 @@ export default function TrucTiep() {
 
       <Card>
         <CardHeader title={`${label}: thực tế và dự báo, ${window}`}
-          desc={`${PRODUCTS.find((p) => p.v === type)?.hint}. Mỗi mốc lấy bản phát hành mới nhất của mô hình chính${champion ? ` (hiện là ${champion.version})` : ""}, kèm khoảng P10–P90.${type === "D" ? " Đường đứt là bản Ngày tới đã cam kết hôm qua (bản nộp NSMO)." : " Phần sau hôm nay chưa có thực tế để so."}`} />
+          desc={`${productHint(type)}. Mỗi mốc lấy bản phát hành mới nhất của mô hình chính${champion ? ` (hiện là ${champion.version})` : ""}, kèm khoảng P10–P90.${type === "D" ? " Đường đứt là bản Ngày tới đã cam kết hôm qua (bản nộp NSMO)." : " Phần sau hôm nay chưa có thực tế để so."}`} />
         <CardBody className="space-y-3">
           {main.loading || meas.isPending ? <Skeleton className="h-80 w-full" />
             : <LiveChart data={view.rows} lines={lines} now={nowLabel} yMax={site.pmax_mw || undefined} height={340} windowPoints={100} />}
@@ -281,7 +281,7 @@ function WeatherNow() {
       <CardHeader title="Bản tin thời tiết" icon={<CloudSun className="h-4 w-4" />} desc="Dự báo dùng bản tin đã phát hành trước giờ phát hành dự báo." />
       <CardBody className="text-sm">
         {q.isPending ? <Skeleton className="h-10" /> : newest
-          ? <p>Bản mới nhất phát hành {fmtDateTime(newest.latest_issue).slice(0, 16)} <span className="text-fg-muted">({newest.provider})</span>.</p>
+          ? <p>Bản mới nhất phát hành {fmtDateTime(newest.latest_issue).slice(0, 16)} <span className="text-fg-muted">({providerLabel(newest.provider)})</span>.</p>
           : <p className="text-fg-muted">Chưa có bản tin nào.</p>}
       </CardBody>
     </Card>

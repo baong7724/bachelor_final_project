@@ -1,6 +1,9 @@
 "use client";
 import * as React from "react";
 import { cva, type VariantProps } from "class-variance-authority";
+import { button, buttonClass } from "./button";
+
+export { buttonClass };
 import * as TabsPrimitive from "@radix-ui/react-tabs";
 import * as TooltipPrimitive from "@radix-ui/react-tooltip";
 import { Loader2 } from "lucide-react";
@@ -17,15 +20,15 @@ export function CardBody({ className, ...p }: Div) {
 }
 export function CardHeader({ title, desc, action, icon }: { title: string; desc?: string; action?: React.ReactNode; icon?: React.ReactNode }) {
   return (
-    <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
-      <div className="flex items-start gap-3">
+    <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border px-5 py-4">
+      <div className="flex min-w-[min(100%,14rem)] flex-1 items-start gap-3">
         {icon && <span className="mt-0.5 text-fg-subtle">{icon}</span>}
         <div>
           <h2 className="text-sm font-semibold tracking-tight">{title}</h2>
           {desc && <p className="mt-0.5 text-xs text-fg-muted">{desc}</p>}
         </div>
       </div>
-      {action}
+      {action && <div className="shrink-0">{action}</div>}
     </div>
   );
 }
@@ -43,21 +46,6 @@ export function PageTitle({ title, desc, right }: { title: string; desc?: string
 }
 
 // ── Button ──────────────────────────────────────────────────────────────────
-const button = cva(
-  "inline-flex items-center justify-center gap-2 rounded-lg text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed select-none",
-  {
-    variants: {
-      variant: {
-        primary: "bg-brand text-brand-fg hover:brightness-95 active:brightness-90 shadow-[var(--shadow-sm)]",
-        outline: "border border-border bg-surface text-fg hover:bg-surface-2 hover:border-border-strong",
-        ghost: "text-fg-muted hover:bg-surface-2 hover:text-fg",
-        danger: "bg-danger text-white hover:brightness-95",
-      },
-      size: { sm: "h-8 px-3", md: "h-10 px-4", icon: "h-9 w-9" },
-    },
-    defaultVariants: { variant: "primary", size: "md" },
-  },
-);
 type BtnProps = React.ButtonHTMLAttributes<HTMLButtonElement> & VariantProps<typeof button> & { loading?: boolean };
 export function Button({ variant, size, loading, className, children, disabled, ...p }: BtnProps) {
   return (

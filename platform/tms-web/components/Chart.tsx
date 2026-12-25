@@ -43,6 +43,29 @@ export function ChartWindow<T>({ data, children, size = WINDOW_POINTS }: { data:
   );
 }
 
+export type LegendItem = { label: string; color: string; kind: "line" | "dashed" | "dotted-line" | "band" | "square" };
+
+/** Legend drawn to match each mark: a band is a translucent swatch, actuals a line with a dot, other models dashed. */
+export function ChartLegend({ items }: { items: LegendItem[] }) {
+  return (
+    <ul className="mt-1 flex flex-wrap justify-center gap-x-4 gap-y-1 text-xs text-fg-muted">
+      {items.map((it) => (
+        <li key={it.label} className="flex items-center gap-1.5">
+          <svg width="18" height="10" aria-hidden className="shrink-0">
+            {it.kind === "band" ? <rect x="0" y="1" width="18" height="8" rx="2" fill={it.color} fillOpacity={0.22} />
+              : it.kind === "square" ? <rect x="4" y="0" width="10" height="10" rx="2" fill={it.color} />
+                : <>
+                  <line x1="0" y1="5" x2="18" y2="5" stroke={it.color} strokeWidth="2" strokeDasharray={it.kind === "dashed" ? "5 3" : undefined} />
+                  {it.kind === "dotted-line" && <circle cx="9" cy="5" r="2.5" fill={it.color} />}
+                </>}
+          </svg>
+          <span>{it.label}</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function ChartTooltip({ active, payload, label, unit }: {
   active?: boolean; payload?: { name: string; value: number; color: string }[]; label?: string; unit?: string;
 }) {
@@ -96,7 +119,7 @@ export function TimeSeriesChart({
               domain={[0, yMax ?? "auto"]} tickFormatter={(v) => nf2.format(v as number)}
             />
             <Tooltip content={<ChartTooltip unit={unit} />} cursor={{ stroke: "var(--chart-axis)", strokeWidth: 1 }} />
-            {!single && <Legend iconType="plainline" wrapperStyle={{ fontSize: 12, color: "var(--fg-muted)" }} />}
+            {!single && <Legend content={() => <ChartLegend items={series.map((s) => ({ label: s.name, color: s.color, kind: s.dashed ? "dashed" : "line" }))} />} />}
             {series.map((s) =>
               !s.dashed ? (
                 <Area key={`a-${s.key}`} type="monotone" dataKey={s.key} name={s.name} stroke="none" fill={`url(#g-${s.key})`} isAnimationActive={false} legendType="none" />
@@ -208,7 +231,11 @@ export function LiveChart({
             <XAxis dataKey="t" tick={axisTick} tickLine={false} axisLine={{ stroke: "var(--chart-axis)" }} minTickGap={48} />
             <YAxis tick={axisTick} tickLine={false} axisLine={false} width={44} domain={[0, yMax ?? "auto"]} tickFormatter={(v) => nf2.format(v as number)} />
             <Tooltip content={<ChartTooltip unit={unit} />} cursor={{ stroke: "var(--chart-axis)", strokeWidth: 1 }} />
-            <Legend iconType="plainline" wrapperStyle={{ fontSize: 12, color: "var(--fg-muted)" }} />
+            <Legend content={() => <ChartLegend items={[
+              ...(hasBand ? [{ label: "Khoảng P10–P90", color: SERIES.band, kind: "band" as const }] : []),
+              ...lines.map((l, i) => ({ label: l.name, color: l.color, kind: i === 0 ? "line" as const : "dashed" as const })),
+              ...(hasActual ? [{ label: "Thực tế", color: SERIES.actual, kind: "dotted-line" as const }] : []),
+            ]} />} />
             {hasBand && (
               <>
                 <Area type="monotone" dataKey="lo" stackId="band" stroke="none" fill="transparent" isAnimationActive={false} legendType="none" tooltipType="none" />
