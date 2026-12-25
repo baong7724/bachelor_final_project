@@ -257,11 +257,32 @@ def training_jobs():
     return {"rows": db.list_jobs()}
 
 
+@app.get("/models/storage")
+def model_storage():
+    import retention
+    return retention.storage()
+
+
+class CleanupReq(BaseModel):
+    versions: list[str]
+
+
+@app.post("/models/storage/cleanup")
+def model_cleanup(req: CleanupReq):
+    import retention
+    try:
+        return retention.cleanup(req.versions, actor="ui")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @app.post("/models/{version}/promote")
 def promote(version: str):
     from adapters import db
     try:
         out = db.promote(version, actor="ui")
+    except db.FileRemoved as e:
+        raise HTTPException(409, str(e))
     except ValueError as e:
         raise HTTPException(404, str(e))
     champion.reload_cache()
@@ -278,6 +299,8 @@ def set_stage(version: str, req: StageReq):
     from adapters import db
     try:
         return db.set_stage(version, req.stage, actor="ui", reason=req.reason)
+    except db.FileRemoved as e:
+        raise HTTPException(409, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
 

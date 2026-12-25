@@ -2,11 +2,11 @@
 import { useState } from "react";
 import Link from "next/link";
 import {
-  scheduleCadence, useOnlineGate, useModelHistory, usePipelineSettings,
+  scheduleCadence, useOnlineGate, useModelHistory, usePipelineSettings, useModelFiles,
   type useBounds, type useModelVersions, type useSchedules, type useTrainingJobs, type Site, type ModelVersion, type OnlineRow, type HistoryRow,
 } from "@/lib/queries";
 import { Card, CardBody, CardHeader, Badge, Alert, Button, Skeleton, Field, Select } from "@/lib/ui";
-import { fmtDateTime } from "@/lib/utils";
+import { fmtDateTime, fmtBytes } from "@/lib/utils";
 import { fmtDate } from "@/lib/datetime";
 import { mape, pct, day, family, verdict, dec, shortIds, JOB, STAGE, usePromoteAction, useStageAction } from "./shared";
 
@@ -69,7 +69,7 @@ export function Overview({ type, site, models, jobs, schedules, bounds }: {
           <Trigger on={!!weekly?.enabled} label="Định kỳ" value={weekly ? `${scheduleCadence(weekly)}${weekly.next_at ? `, lần tới ${fmtDateTime(weekly.next_at).slice(0, 16)}` : ""}` : "chưa có lịch"}
             note={shortIds(weekly?.last_message) || undefined} />
           <Trigger on={!!settings?.triggers.mape.enabled} label="Sai số chính thức vượt ngưỡng"
-            value={trig?.official_mape != null ? `${settings?.triggers.mape.window_days ?? 7} ngày gần nhất ${pct(trig.official_mape)} / ngưỡng ${trig.threshold}%` : "chưa có báo cáo đã chốt"}
+            value={trig?.official_mape != null ? `${settings?.triggers.mape.window_days ?? 7} ngày gần nhất ${pct(trig.official_mape)} / ngưỡng ${dec(trig.threshold)}%` : "chưa có báo cáo đã chốt"}
             alarm={trig?.official_mape != null && trig.official_mape > trig.threshold} />
           <Trigger on={!!settings?.triggers.drift.enabled} label="Thời tiết khác dữ liệu đã học"
             value={worstPsi ? `PSI lớn nhất ${worstPsi[0]} = ${dec(worstPsi[1])} / ngưỡng ${dec(settings?.triggers.drift.psi)}` : "mô hình chính chưa có phiên bản dữ liệu đóng băng"}
@@ -158,7 +158,8 @@ function Trigger({ on, label, value, note, alarm }: { on: boolean; label: string
 /** Pick the model that serves official forecasts from the next slot on; the current one is retired and can be restored. */
 function ChampionPicker({ versions }: { versions: ModelVersion[] }) {
   const promote = usePromoteAction();
-  const options = versions.filter((m) => m.stage !== "champion" && m.stage !== "rejected");
+  const files = useModelFiles();
+  const options = versions.filter((m) => m.stage !== "champion" && m.stage !== "rejected" && files.get(m.version)?.present !== false);
   const [pick, setPick] = useState("");
   const chosen = options.find((m) => m.version === pick);
   if (!options.length) return null;
@@ -182,6 +183,7 @@ function describe(r: HistoryRow): string {
   if (r.action === "model.promote") return `${r.entity} thành mô hình chính${d.previous ? `, thay ${d.previous}` : ""} (${who})`;
   if (r.action === "model.stage") return `${r.entity}: ${d.from ? `${STAGE[d.from as keyof typeof STAGE]?.label ?? d.from} → ` : ""}${STAGE[d.to as keyof typeof STAGE]?.label ?? d.to} (${who})${d.reason ? `: ${d.reason}` : ""}`;
   if (r.action === "dataset.delete") return `Xoá phiên bản dữ liệu ${r.entity}`;
+  if (r.action === "model.file.delete") return `Dọn file ${r.entity}${d.bytes ? ` (${fmtBytes(d.bytes)})` : ""}, giữ hồ sơ (${who})`;
   if (r.action === "pipeline.settings") return "Đổi cài đặt tự động hoá";
   return `${r.action} ${r.entity}`;
 }

@@ -13,10 +13,12 @@ import { LiveChart, MODEL_COLORS } from "@/components/Chart";
 import { nf, nf2, fmtTime, addDaysISO, cn } from "@/lib/utils";
 import { setRangeEnd } from "@/lib/datetime";
 import { DatePicker } from "@/components/DatePicker";
+import { ModelPicker } from "./ModelPicker";
+import { STAGE } from "../mo-hinh/shared";
 import { RANGE_FIELD, RANGE_INPUT } from "@/components/DataTable";
 import { daySlots, groupStreams, scoreStreams } from "@/lib/series";
 
-const STAGE_LABEL: Record<string, string> = { champion: "mô hình chính", shadow: "chạy song song", candidate: "ứng viên", experiment: "thử nghiệm", retired: "lưu trữ", rejected: "bị loại" };
+const STAGE_LABEL: Record<string, string> = Object.fromEntries(Object.entries(STAGE).map(([k, v]) => [k, v.label]));
 
 function streamName(series: string, model: string) {
   if (series === "official") return "Dự báo hệ thống";
@@ -69,7 +71,7 @@ export default function DuBao() {
             <CardBody><LiveChart data={rows} lines={lines} yMax={site.pmax_mw || undefined} height={320} /></CardBody>
           </Card>
           <Card>
-            <CardHeader title="Sai số trên các mốc chung" desc={`Chỉ tính các mốc ban ngày mà mọi đường đều có dự báo và đã có thực tế, bỏ mốc giới hạn công suất. Ngưỡng ${thr}%.`} />
+            <CardHeader title="Sai số trên các mốc chung" desc={`Chỉ tính các mốc ban ngày mà mọi đường đều có dự báo và đã có thực tế, bỏ mốc giới hạn công suất. Ngưỡng ${nf.format(thr)}%.`} />
             <CardBody className="overflow-x-auto p-0">
               <table className="w-full text-sm">
                 <thead className="bg-surface-2 text-left text-xs text-fg-muted"><tr>
@@ -141,7 +143,6 @@ function ModelEvaluation({ type }: { type: string }) {
   const [progress, setProgress] = React.useState("");
   const backtest = useBacktest();
   const cmp = useCompare(type, applied?.from ?? "", applied?.to ?? "", applied?.models ?? [], applied?.official ?? true, !!applied);
-  const toggle = (v: string) => setPick(picked.includes(v) ? picked.filter((x) => x !== v) : [...picked, v]);
   const running = !!progress;
 
   async function run(reissue: boolean) {
@@ -178,7 +179,7 @@ function ModelEvaluation({ type }: { type: string }) {
   return (
     <Card>
       <CardHeader title="Đánh giá mô hình trên khoảng ngày" icon={<FlaskConical className="h-4 w-4" />}
-        desc={`Chấm theo QĐ67 (ngưỡng ${thr}%), giờ có nắng, bỏ mốc giới hạn công suất. ${type === "D" ? "Mỗi mốc lấy bản phát hành mới nhất trước mốc đó." : "Mỗi ngày lấy bản phát hành cuối cùng trước 15:00 hôm trước, như báo cáo."}`} />
+        desc={`Chấm theo QĐ67 (ngưỡng ${nf.format(thr)}%), giờ có nắng, bỏ mốc giới hạn công suất. ${type === "D" ? "Mỗi mốc lấy bản phát hành mới nhất trước mốc đó." : "Mỗi ngày lấy bản phát hành cuối cùng trước 15:00 hôm trước, như báo cáo."}`} />
       <CardBody className="space-y-4">
         <div className="flex flex-wrap items-end gap-3">
           <Field label="Từ ngày" className={RANGE_FIELD}><DatePicker value={r.from} highlight={r} onChange={(v) => setRange(setRangeEnd(r, "from", v))} className={RANGE_INPUT} /></Field>
@@ -186,19 +187,7 @@ function ModelEvaluation({ type }: { type: string }) {
           <Button onClick={() => run(true)} disabled={!picked.length || !r.from || running} loading={running}>Chạy dự báo và đánh giá</Button>
           <Button variant="outline" onClick={() => run(false)} disabled={(!picked.length && !official) || !r.from || running}>Chỉ đánh giá bản đã có</Button>
         </div>
-        <fieldset className="space-y-2">
-          <legend className="text-xs font-medium text-fg-muted">Mô hình cần so ({picked.length} đã chọn, tối đa 7)</legend>
-          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={official} onChange={(e) => setOfficial(e.target.checked)} />Dự báo hệ thống (bản chính thức đã phát hành, không chạy lại)</label>
-          <div className="grid gap-x-6 gap-y-1 sm:grid-cols-2 xl:grid-cols-3">
-            {models.map((m) => (
-              <label key={m.version} className="flex min-w-0 items-center gap-2 text-sm">
-                <input type="checkbox" checked={picked.includes(m.version)} disabled={!picked.includes(m.version) && picked.length >= 7} onChange={() => toggle(m.version)} />
-                <span className="min-w-0 truncate font-mono text-xs" title={m.version}>{m.version}</span>
-                <Badge tone={m.stage === "champion" ? "ok" : m.stage === "shadow" ? "accent" : "default"}>{STAGE_LABEL[m.stage ?? ""] ?? m.stage}</Badge>
-              </label>
-            ))}
-          </div>
-        </fieldset>
+        <ModelPicker type={type} models={models} picked={picked} onChange={setPick} official={official} onOfficial={setOfficial} />
         {progress && <Alert tone="accent">{progress}. Mỗi mốc phát hành được dự báo lại đúng như lúc đó; lượt đã chạy sẽ được dùng lại.</Alert>}
         {type === "D" && <p className="text-xs text-fg-subtle">Trong ngày có 27 mốc mỗi ngày nên mỗi mô hình chạy khoảng 1 phút cho 14 ngày.</p>}
         {!applied ? null : cmp.isPending ? <Skeleton className="h-40 w-full" /> : cmp.error ? <Alert>{(cmp.error as Error).message}</Alert> : <>

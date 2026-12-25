@@ -4,7 +4,7 @@ import {
   ResponsiveContainer, LineChart, Line, Area, ComposedChart, XAxis, YAxis,
   CartesianGrid, Tooltip, Legend, ReferenceLine, RadialBarChart, RadialBar, PolarAngleAxis,
 } from "recharts";
-import { nf2 } from "@/lib/utils";
+import { nf, nf2 } from "@/lib/utils";
 
 /* Dataviz palette — validated (light + dark) against the app surfaces.
    Series carry identity via these; text/axes use ink tokens. */
@@ -187,7 +187,7 @@ export function GaugeMAPE({ value, threshold, size = 150 }: { value: number; thr
       </ResponsiveContainer>
       <div className="absolute inset-0 flex flex-col items-center justify-center">
         <span className="text-2xl font-semibold tabular-nums" style={{ color }}>{nf2.format(value)}%</span>
-        <span className="text-[11px] text-fg-subtle">ngưỡng {threshold}%</span>
+        <span className="text-[11px] text-fg-subtle">ngưỡng {nf.format(threshold)}%</span>
       </div>
     </div>
   );
