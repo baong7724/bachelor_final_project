@@ -8,11 +8,12 @@ import { useToday } from "@/hooks/useNow";
 import {
   useSite, useSeries, useLeaderboard, useModelVersions, useBacktest, useCompare, PRODUCTS, productLabel, productHint, thresholdOf,
 } from "@/lib/queries";
-import { PageTitle, Card, CardBody, CardHeader, Button, Field, Select, EmptyState, Badge, Alert, Skeleton } from "@/lib/ui";
+import { PageTitle, Card, CardBody, CardHeader, Button, Field, Select, EmptyState, Badge, Alert, Skeleton, Busy } from "@/lib/ui";
 import { LiveChart, MODEL_COLORS } from "@/components/Chart";
-import { nf, nf2, fmtTime, addDaysISO } from "@/lib/utils";
+import { nf, nf2, fmtTime, addDaysISO, cn } from "@/lib/utils";
 import { setRangeEnd } from "@/lib/datetime";
 import { DatePicker } from "@/components/DatePicker";
+import { RANGE_FIELD, RANGE_INPUT } from "@/components/DataTable";
 import { daySlots, groupStreams, scoreStreams } from "@/lib/series";
 
 const STAGE_LABEL: Record<string, string> = { champion: "mô hình chính", shadow: "chạy song song", candidate: "ứng viên", experiment: "thử nghiệm", retired: "lưu trữ", rejected: "bị loại" };
@@ -62,7 +63,7 @@ export default function DuBao() {
 
       {q.isPending ? <Skeleton className="h-80 w-full" /> : !rows.length || !lines.length
         ? <EmptyState title={`Chưa có bản ${productLabel(type).toLowerCase()} nào cho ngày này`} hint="Chọn một ngày đã qua, hoặc chạy dự báo lại cho các mô hình ở phần đánh giá phía trên." />
-        : <>
+        : <Busy busy={q.isPlaceholderData} className="space-y-5">
           <Card>
             <CardHeader title={`${productLabel(type)}, ngày ${date.split("-").reverse().join("/")}`} desc="Đường đậm là dự báo hệ thống; đường đứt là các mô hình khác." />
             <CardBody><LiveChart data={rows} lines={lines} yMax={site.pmax_mw || undefined} height={320} /></CardBody>
@@ -89,7 +90,7 @@ export default function DuBao() {
               </table>
             </CardBody>
           </Card>
-        </>}
+        </Busy>}
 
       <Leaderboard type={type} />
     </div>
@@ -104,7 +105,7 @@ function Leaderboard({ type }: { type: string }) {
     <Card>
       <CardHeader title="Xếp hạng trực tuyến" icon={<Trophy className="h-4 w-4" />} desc="Từ các ngày đã chốt: mỗi mô hình chấm trên đúng các mốc của dự báo hệ thống."
         action={<Select value={days} onChange={(e) => setDays(+e.target.value)} className="h-8" aria-label="Số ngày">{[7, 14, 30, 90].map((d) => <option key={d} value={d}>{d} ngày</option>)}</Select>} />
-      <CardBody className="space-y-1 text-sm">
+      <CardBody aria-busy={q.isPlaceholderData || undefined} className={cn("space-y-1 text-sm transition-opacity", q.isPlaceholderData && "opacity-60")}>
         {q.isPending ? <Skeleton className="h-24" /> : rows.length === 0 ? <p className="text-fg-muted">Chưa có ngày nào được chốt trong khoảng này.</p>
           : rows.map((r) => (
             <div key={r.model_version} className="flex flex-wrap items-center justify-between gap-2 border-b border-border py-1.5 last:border-0">
@@ -180,8 +181,8 @@ function ModelEvaluation({ type }: { type: string }) {
         desc={`Chấm theo QĐ67 (ngưỡng ${thr}%), giờ có nắng, bỏ mốc giới hạn công suất. ${type === "D" ? "Mỗi mốc lấy bản phát hành mới nhất trước mốc đó." : "Mỗi ngày lấy bản phát hành cuối cùng trước 15:00 hôm trước, như báo cáo."}`} />
       <CardBody className="space-y-4">
         <div className="flex flex-wrap items-end gap-3">
-          <Field label="Từ ngày"><DatePicker value={r.from} onChange={(v) => setRange(setRangeEnd(r, "from", v))} /></Field>
-          <Field label="Đến ngày"><DatePicker value={r.to} onChange={(v) => setRange(setRangeEnd(r, "to", v))} /></Field>
+          <Field label="Từ ngày" className={RANGE_FIELD}><DatePicker value={r.from} highlight={r} onChange={(v) => setRange(setRangeEnd(r, "from", v))} className={RANGE_INPUT} /></Field>
+          <Field label="Đến ngày" className={RANGE_FIELD}><DatePicker value={r.to} highlight={r} onChange={(v) => setRange(setRangeEnd(r, "to", v))} className={RANGE_INPUT} /></Field>
           <Button onClick={() => run(true)} disabled={!picked.length || !r.from || running} loading={running}>Chạy dự báo và đánh giá</Button>
           <Button variant="outline" onClick={() => run(false)} disabled={(!picked.length && !official) || !r.from || running}>Chỉ đánh giá bản đã có</Button>
         </div>

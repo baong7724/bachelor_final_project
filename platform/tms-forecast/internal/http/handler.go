@@ -256,6 +256,7 @@ func (h *Handler) runs(w http.ResponseWriter, r *http.Request) {
 	rows, err := h.Store.Runs(r.Context(), pg.RunFilter{
 		Type: q.Get("type"), Status: q.Get("status"), Purpose: q.Get("purpose"), ModelVersion: q.Get("model_version"),
 		From: parseTS(q.Get("from")), To: parseTS(q.Get("to")), Limit: limit,
+		SkipActuals: q.Get("actuals") == "0",
 	})
 	if err != nil {
 		fail(w, err)

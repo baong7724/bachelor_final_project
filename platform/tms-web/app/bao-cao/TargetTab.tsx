@@ -5,7 +5,7 @@ import { apiBase } from "@/lib/api";
 import { useSite, useTargets, useTargetReport, productLabel, thresholdOf, type TargetReport } from "@/lib/queries";
 import { useToday } from "@/hooks/useNow";
 import { useSavedState } from "@/hooks/usePersisted";
-import { Card, CardBody, CardHeader, Button, Field, EmptyState, Stat, Badge, Alert, Skeleton } from "@/lib/ui";
+import { Card, CardBody, CardHeader, Button, Field, EmptyState, Stat, Badge, Alert, Skeleton, Busy } from "@/lib/ui";
 import { LiveChart, SERIES } from "@/components/Chart";
 import { FilterBar } from "@/components/DataTable";
 import { DatePicker } from "@/components/DatePicker";
@@ -62,7 +62,7 @@ export function TargetTab() {
       {q.isPending ? <Skeleton className="h-64 w-full" /> : !r?.rows.length
         ? <EmptyState icon={<FileBarChart className="h-7 w-7" />} title={`Chưa có bản ${productLabel(type).toLowerCase()} chính thức cho ngày ${dmy(date)}`}
           hint={type === "D" ? "Bản Trong ngày được phát hành mỗi 30 phút từ 05:35 của chính ngày đó." : `Bản ${productLabel(type).toLowerCase()} cho ngày này được phát hành lúc 07:30 và 14:30 ngày ${dmy(addDaysISO(date, -lead))}.`} />
-        : <Report r={r} type={type} date={date} threshold={thr} pmax={site.pmax_mw} />}
+        : <Busy busy={q.isPlaceholderData} className="space-y-4"><Report r={r} type={type} date={date} threshold={thr} pmax={site.pmax_mw} /></Busy>}
     </>
   );
 }

@@ -75,17 +75,22 @@ type Run struct {
 	NActual         int        `json:"n_actual"`
 }
 
+const runBaseCols = `r.id::text, r.forecast_type, r.origin_ts, r.model_version, r.weather_source, r.status,
+  r.error, r.trigger, r.horizon_steps, r.weather_issued_at, r.data_cutoff_at, r.created_at, r.finished_at,
+  r.purpose, r.slot_ts, r.fallback_reason`
+
 // runCols includes how many steps already have an observed actual. forecasts and measurements are
 // hypertables on time: without a time bound, counting one run probes every chunk of both tables
 // (a list of 500 runs took seconds). A run's steps lie after its origin, within its horizon; the
 // two-day margin on each side keeps that true for any product while TimescaleDB skips the other chunks.
-const runCols = `r.id::text, r.forecast_type, r.origin_ts, r.model_version, r.weather_source, r.status,
-  r.error, r.trigger, r.horizon_steps, r.weather_issued_at, r.data_cutoff_at, r.created_at, r.finished_at,
-  r.purpose, r.slot_ts, r.fallback_reason,
+const runCols = runBaseCols + `,
   (SELECT count(*) FROM forecasts fx JOIN measurements m ON m.ts=fx.valid_ts AND m.is_observed
    WHERE fx.run_id=r.id AND m.p_thuc_phat_mw IS NOT NULL
      AND fx.valid_ts > r.origin_ts - interval '2 days'
      AND fx.valid_ts <= r.origin_ts + coalesce(r.horizon_steps, 336) * interval '30 minutes' + interval '2 days')::int`
+
+// runColsNoActuals answers 0 for n_actual, for lists that do not show it (the live activity log).
+const runColsNoActuals = runBaseCols + `, 0`
 
 func scanRun(row pgx.Row) (Run, error) {
 	var r Run
@@ -185,11 +190,16 @@ type RunFilter struct {
 	Type, Status, Purpose, ModelVersion string
 	From, To                            *time.Time // on origin_ts
 	Limit                               int
+	SkipActuals                         bool // n_actual stays 0: the costly per-run count is not made
 }
 
-// Runs lists runs newest-origin first, with how many steps already have actuals.
+// Runs lists runs newest-origin first, with how many steps already have actuals unless SkipActuals.
 func (s *Store) Runs(ctx context.Context, f RunFilter) ([]Run, error) {
-	q := `SELECT ` + runCols + ` FROM forecast_runs r WHERE true`
+	cols := runCols
+	if f.SkipActuals {
+		cols = runColsNoActuals
+	}
+	q := `SELECT ` + cols + ` FROM forecast_runs r WHERE true`
 	var args []any
 	add := func(cond string, v any) {
 		args = append(args, v)

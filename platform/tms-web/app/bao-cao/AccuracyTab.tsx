@@ -3,7 +3,7 @@ import * as React from "react";
 import { FileBarChart, Download } from "lucide-react";
 import { apiBase } from "@/lib/api";
 import { useSite, useDailyReports, useReportDetail, useCompare, PRODUCTS, productLabel, thresholdOf, type DailyReport } from "@/lib/queries";
-import { Card, CardBody, CardHeader, Button, EmptyState, Alert, Skeleton } from "@/lib/ui";
+import { Card, CardBody, CardHeader, Button, EmptyState, Alert, Skeleton, Busy } from "@/lib/ui";
 import { TimeSeriesChart, SERIES } from "@/components/Chart";
 import { DataTable, FilterBar, DateRangePicker, type Column } from "@/components/DataTable";
 import { useTableState, tablePage, pageRows } from "@/hooks/useTable";
@@ -48,7 +48,7 @@ export function AccuracyTab() {
       {q.error && <Alert>{(q.error as Error).message}</Alert>}
       {q.isPending ? <Skeleton className="h-64 w-full" /> : all.length === 0
         ? <EmptyState icon={<FileBarChart className="h-7 w-7" />} title="Chưa có ngày nào được chốt trong khoảng này" hint="Mỗi ngày được chốt lúc 00:30 hôm sau, khi đã có bản dự báo chính thức cho ngày đó. Thử chọn khoảng ngày khác." />
-        : <>
+        : <Busy busy={q.isPlaceholderData} className="space-y-4">
           <div className="grid gap-3 md:grid-cols-3" role="radiogroup" aria-label="Sản phẩm dự báo">
             {PRODUCTS.map((p) => <ProductCard key={p.v} type={p.v} rows={[...(byType.get(p.v)?.values() ?? [])]} threshold={thresholdOf(site, p.v)} selected={type === p.v} onSelect={() => select(p.v)} />)}
           </div>
@@ -70,7 +70,7 @@ export function AccuracyTab() {
             <DailyTable rows={rows} threshold={thr} open={open} onOpen={setOpen} />
             {open && byType.get(type)?.has(open) && <DayDetail key={open + type} date={open} type={type} />}
           </>}
-        </>}
+        </Busy>}
     </>
   );
 }

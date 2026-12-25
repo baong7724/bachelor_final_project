@@ -2,7 +2,7 @@
 import * as React from "react";
 import { useSavedState } from "@/hooks/usePersisted";
 import { useSite, usePeriod, PRODUCTS, thresholdOf, type PeriodRow } from "@/lib/queries";
-import { PageTitle, Card, CardBody, Field, Select, EmptyState, Badge, Alert, Tabs, TabsList, TabTrigger, KeptTabContent, Skeleton } from "@/lib/ui";
+import { PageTitle, Card, CardBody, Field, Select, EmptyState, Badge, Alert, Tabs, TabsList, TabTrigger, KeptTabContent, Skeleton, Busy } from "@/lib/ui";
 import { nf, VN_TZ, addDaysISO } from "@/lib/utils";
 import { snapRange } from "@/lib/datetime";
 import { FilterBar, DateRangePicker } from "@/components/DataTable";
@@ -59,7 +59,7 @@ function PeriodTab({ unit }: { unit: "week" | "month" }) {
       <p className="text-sm text-fg-muted">Khoảng được nới ra trọn {unit === "week" ? "tuần (thứ Hai–Chủ nhật)" : "tháng"}. Sai số của {noun} tính trên toàn bộ mốc được chấm trong {noun} (tổng APE chia số mốc), không phải trung bình các ngày.</p>
       {q.error && <Alert>{(q.error as Error).message}</Alert>}
       {q.isPending ? <Skeleton className="h-48 w-full" /> : rows.length === 0 ? <EmptyState title="Chưa có ngày nào được chốt trong khoảng này" hint="Thử chọn khoảng dài hơn." />
-        : <>
+        : <Busy busy={q.isPlaceholderData} className="space-y-4">
           <Card><CardBody><DayChart data={[...rows].reverse().map((r) => ({ x: label(r.period), y: r.mape, tone: r.mape == null ? "muted" : r.mape <= thr ? "ok" : "danger" }))} unit="%" threshold={thr} barName={`Sai số ${noun}`} /></CardBody></Card>
           <Card><CardBody className="overflow-x-auto p-0">
             <table className="w-full text-sm">
@@ -87,7 +87,7 @@ function PeriodTab({ unit }: { unit: "week" | "month" }) {
               })}</tbody>
             </table>
           </CardBody></Card>
-        </>}
+        </Busy>}
     </>
   );
 }

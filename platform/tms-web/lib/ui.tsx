@@ -57,22 +57,24 @@ export function Button({ variant, size, loading, className, children, disabled, 
 }
 
 // ── Form controls ─────────────────────────────────────────────────────────────
-export function Field({ label, children, hint }: { label: string; children: React.ReactNode; hint?: string }) {
+export function Field({ label, children, hint, className }: { label: string; children: React.ReactNode; hint?: string; className?: string }) {
   return (
-    <label className="flex flex-col gap-1.5 text-xs font-medium text-fg-muted">
+    <label className={cn("flex flex-col gap-1.5 text-xs font-medium text-fg-muted", className)}>
       {label}
       {children}
       {hint && <span className="font-normal text-fg-subtle">{hint}</span>}
     </label>
   );
 }
-const inputCls =
-  "h-10 rounded-lg border border-border bg-surface px-3 text-sm text-fg placeholder:text-fg-subtle transition-colors hover:border-border-strong focus:border-brand";
+/** One look for every text field, select and search box: same height, border, hover and focus. */
+export const inputCls =
+  "h-10 rounded-lg border border-border bg-surface px-3 text-sm text-fg placeholder:text-fg-subtle transition-colors hover:border-border-strong focus:border-brand disabled:cursor-not-allowed disabled:opacity-60 disabled:hover:border-border";
 export const Input = React.forwardRef<HTMLInputElement, React.InputHTMLAttributes<HTMLInputElement>>(function Input(p, ref) {
   return <input ref={ref} {...p} className={cn(inputCls, p.className)} />;
 });
 export function Select(p: React.SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select {...p} className={cn(inputCls, "cursor-pointer pr-8", p.className)} />;
+  // The chevron sits where the date field's calendar icon sits (globals.css .select-field).
+  return <select {...p} className={cn(inputCls, "select-field cursor-pointer pr-9", p.className)} />;
 }
 
 // ── Stat tile (dataviz figure contract) ───────────────────────────────────────
@@ -140,6 +142,11 @@ export function EmptyState({ title, hint, icon, action }: { title: string; hint?
 }
 export function Skeleton({ className }: { className?: string }) {
   return <div className={cn("skeleton rounded-lg", className)} />;
+}
+
+/** Keeps the previous result on screen, dimmed, while a changed filter loads, instead of flashing a skeleton. */
+export function Busy({ busy, className, ...p }: Div & { busy: boolean }) {
+  return <div aria-busy={busy || undefined} className={cn("transition-opacity duration-200", busy && "opacity-60", className)} {...p} />;
 }
 
 // ── Tabs (radix) ──────────────────────────────────────────────────────────────

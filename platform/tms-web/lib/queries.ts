@@ -1,5 +1,5 @@
 "use client";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useQuery, useMutation, useQueryClient, keepPreviousData } from "@tanstack/react-query";
 import { apiGet, apiPost, apiSend, apiUpload } from "./api";
 import { toISODate } from "./datetime";
 
@@ -218,8 +218,10 @@ export function useMeasurements(from: string, to: string, enabled: boolean, refe
     queryKey: ["measurements", from, to],
     queryFn: () => apiGet<{ rows: Measurement[] }>(`/api/v1/measurements?from=${from}&to=${to}T23:59:59`),
     enabled,
-    staleTime: refetchInterval ? 0 : STALE,
+    // Polled pages share this entry: a page opened within 15 s reuses it instead of fetching again.
+    staleTime: refetchInterval ? 15_000 : STALE,
     refetchInterval,
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -232,14 +234,8 @@ export function useSeries(type: string, date: string, purpose?: Purpose, refetch
     enabled: !!date,
     staleTime: 30_000,
     refetchInterval,
-  });
-}
-
-export function useForecastRuns(type: string, purpose?: Purpose) {
-  return useQuery({
-    queryKey: ["forecast-runs", type, purpose ?? ""],
-    queryFn: () => apiGet<{ rows: ForecastRun[] }>(`/api/v1/forecasts/runs?limit=300${type ? `&type=${type}` : ""}${purpose ? `&purpose=${purpose}` : ""}`),
-    staleTime: 30_000,
+    // Another day of the same product stays on screen while loading; another product starts empty.
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === type ? prev : undefined),
   });
 }
 
@@ -248,7 +244,7 @@ export function useBacktest() {
   return useMutation({
     mutationFn: (body: { type: string; from: string; to: string; model_version: string }) =>
       apiPost<{ requested: number; issued: number; reused: number; failed: number; errors: { slot_ts: string; error: string }[] | null }>("/api/v1/forecasts/backfill", body),
-    onSettled: () => { qc.invalidateQueries({ queryKey: ["series"] }); qc.invalidateQueries({ queryKey: ["forecast-runs"] }); },
+    onSettled: () => { qc.invalidateQueries({ queryKey: ["series"] }); qc.invalidateQueries({ queryKey: ["runs-since"] }); },
   });
 }
 
@@ -282,6 +278,7 @@ export function useTrainingJobs() {
     queryKey: ["training-jobs"],
     queryFn: () => apiGet<{ rows: TrainingJob[] }>("/api/v1/training/jobs"),
     refetchInterval: (q) => (q.state.data?.rows.some((j) => j.status === "queued" || j.status === "running") ? 3000 : false),
+    staleTime: 0, // scheduled retrains start on the server: check again whenever the list is shown
     retry: false,
   });
 }
@@ -373,6 +370,7 @@ export function useDailyReports(from: string, to: string, type = "", refetchInte
     enabled: !!from && !!to,
     staleTime: 60_000,
     refetchInterval,
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -390,6 +388,7 @@ export function usePeriod(granularity: "week" | "month", from: string, to: strin
     queryKey: ["period", granularity, from, to, type],
     queryFn: () => apiGet<{ rows: PeriodRow[] }>(`/api/v1/reports/period?granularity=${granularity}&from=${from}&to=${to}&type=${type}`),
     staleTime: 60_000,
+    placeholderData: keepPreviousData,
   });
 }
 
@@ -398,6 +397,7 @@ export function useLeaderboard(type: string, days: number) {
     queryKey: ["leaderboard", type, days],
     queryFn: () => apiGet<{ threshold: number; rows: LeaderRow[] }>(`/api/v1/reports/leaderboard?type=${type}&days=${days}`),
     staleTime: 60_000,
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === type ? prev : undefined),
   });
 }
 
@@ -421,7 +421,8 @@ export function useIngestJobs(date: string) {
 export function useRunsSince(date: string) {
   return useQuery({
     queryKey: ["runs-since", date],
-    queryFn: () => apiGet<{ rows: ForecastRun[] }>(`/api/v1/forecasts/runs?from=${date}&limit=500`),
+    // The activity log does not show how many steps have actuals; actuals=0 skips that count on the server.
+    queryFn: () => apiGet<{ rows: ForecastRun[] }>(`/api/v1/forecasts/runs?from=${date}&limit=500&actuals=0`),
     enabled: !!date,
     refetchInterval: 60_000,
   });
@@ -463,6 +464,7 @@ export function useStatusReport(from: string, to: string) {
     queryFn: () => apiGet<StatusReport>(`/api/v1/reports/status?from=${from}&to=${to}`),
     enabled: !!from && !!to,
     staleTime: 30_000,
+    placeholderData: keepPreviousData,
     retry: false,
   });
 }
@@ -477,6 +479,8 @@ export function useTargetReport(type: string, date: string) {
     queryFn: () => apiGet<TargetReport>(`/api/v1/reports/target?type=${type}&date=${date}`),
     enabled: !!date,
     staleTime: 30_000,
+    // Another day of the same product can stay on screen while loading; another product has a different layout.
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[1] === type ? prev : undefined),
   });
 }
 
