@@ -10,14 +10,16 @@ import {
 } from "@/lib/queries";
 import { Card, CardBody, CardHeader, Alert, EmptyState, Badge, Skeleton, Button, Field, Select, Input } from "@/lib/ui";
 import { DatePicker } from "@/components/DatePicker";
-import { DataTable, SearchInput, type Column } from "@/components/DataTable";
+import { DataTable, SearchInput, RANGE_FIELD, RANGE_INPUT, type Column } from "@/components/DataTable";
 import { useTableState, tablePage, pageRows } from "@/hooks/useTable";
 import { nf, nf0, fmtDateTime, cn } from "@/lib/utils";
 import { toISODate, setRangeEnd, fmtDate } from "@/lib/datetime";
 import { addDays, dayCount, eachDay, toSpans, fromSpans, summarize, sparseDays, splitHoldout, suggestName } from "@/lib/datasets";
 import { STAGE, errMsg } from "./shared";
+import { matchesSearch, searchText } from "@/lib/search";
 
 const EMPTY: StatusDay[] = [];
+const NO_DATASETS: DatasetVersion[] = [];
 const isDay = (v: string | null): v is string => !!v && /^\d{4}-\d{2}-\d{2}$/.test(v);
 
 /** Data span (first → last local day with measurements) and the per-day status over it. */
@@ -118,8 +120,8 @@ function Builder({ type, span, rows, template }: {
       <CardBody className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_19rem]">
         <div className="min-w-0 space-y-4">
           <div className="flex flex-wrap items-end gap-3">
-            <Field label="Từ ngày"><DatePicker value={range.from} highlight={range} min={span.from} max={span.to} onChange={(v) => v && setRange(setRangeEnd(range, "from", v))} /></Field>
-            <Field label="Đến ngày"><DatePicker value={range.to} highlight={range} min={span.from} max={span.to} onChange={(v) => v && setRange(setRangeEnd(range, "to", v))} /></Field>
+            <Field label="Từ ngày" className={RANGE_FIELD}><DatePicker value={range.from} highlight={range} min={span.from} max={span.to} onChange={(v) => v && setRange(setRangeEnd(range, "from", v))} className={RANGE_INPUT} /></Field>
+            <Field label="Đến ngày" className={RANGE_FIELD}><DatePicker value={range.to} highlight={range} min={span.from} max={span.to} onChange={(v) => v && setRange(setRangeEnd(range, "to", v))} className={RANGE_INPUT} /></Field>
             <div role="group" aria-label="Khoảng nhanh" className="flex h-10 flex-wrap items-center gap-1">
               {PRESETS.map((p) => {
                 const v = preset(p.key, span);
@@ -310,10 +312,10 @@ function VersionList({ type, span, onTemplate }: { type: string; span: DayRange 
   const del = useDeleteDataset();
   const [who, setWho] = React.useState<"user" | "system" | "all">("user");
   const { state, dispatch } = useTableState({ pageSize: 10, sortKey: "created_at", sortDir: "desc" }, "mo-hinh:datasets:v2");
-  const all = q.data?.rows ?? [];
-  const k = state.search.toLowerCase().trim();
-  const rows = all.filter((d) => (who === "all" || (who === "system") === (d.created_by === "system"))
-    && (!k || d.name.toLowerCase().includes(k) || (d.description ?? "").toLowerCase().includes(k) || d.version.includes(k)));
+  const all = q.data?.rows ?? NO_DATASETS;
+  const texts = React.useMemo(() => new Map(all.map((d) => [d.version, searchText([d.name, d.description, d.version, fmtDate(d.spec.from), fmtDate(d.spec.to)])])), [all]);
+  const search = React.useDeferredValue(state.search);
+  const rows = all.filter((d) => (who === "all" || (who === "system") === (d.created_by === "system")) && matchesSearch(texts.get(d.version) ?? "", search));
   const cols: Column<DatasetVersion>[] = [
     { key: "name", header: "Phiên bản", sortable: true, render: (d) => <div className="min-w-44">
       <p className="font-medium">{d.name}</p>
@@ -348,7 +350,7 @@ function VersionList({ type, span, onTemplate }: { type: string; span: DayRange 
         desc="Mỗi phiên bản là một lựa chọn ngày đã đóng băng. Phiên bản do hệ thống tạo là dữ liệu của các lượt huấn luyện định kỳ. Phiên bản đã có mô hình học thì không xoá được." />
       <CardBody className="space-y-3">
         <div className="flex flex-wrap items-end gap-3">
-          <div className="min-w-56 flex-1"><SearchInput value={state.search} onChange={(search) => dispatch({ type: "SET_SEARCH", search })} placeholder="Tìm theo tên, ghi chú, mã…" /></div>
+          <div className="min-w-56 flex-1"><SearchInput value={state.search} onChange={(search) => dispatch({ type: "SET_SEARCH", search })} placeholder="Tìm theo tên, ghi chú, mã, ngày…" /></div>
           <Field label="Người tạo"><Select value={who} onChange={(e) => { setWho(e.target.value as typeof who); dispatch({ type: "SET_PAGE", page: 1 }); }}>
             <option value="user">Người dùng</option><option value="system">Hệ thống</option><option value="all">Tất cả</option>
           </Select></Field>

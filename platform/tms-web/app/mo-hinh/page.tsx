@@ -19,6 +19,7 @@ import { fmtDate } from "@/lib/datetime";
 import { splitHoldout } from "@/lib/datasets";
 import { DataTable, SearchInput, type Column } from "@/components/DataTable";
 import { useTableState, tablePage, pageRows } from "@/hooks/useTable";
+import { matchesSearch, searchText } from "@/lib/search";
 
 const FAMILIES = [
   { v: 48, label: "Công suất đo 24 giờ gần nhất + thời tiết dự báo" },
@@ -113,7 +114,7 @@ const TRIGGER: Record<string, string> = {
 
 function Registry({ type }: { type: string }) {
   const q = useModelVersions();
-  const rows = (q.data?.rows ?? []).filter((r) => r.forecast_type === type);
+  const rows = React.useMemo(() => (q.data?.rows ?? []).filter((r) => r.forecast_type === type), [q.data, type]);
   return q.isError ? <Alert>Không tải được phiên bản mô hình. <Button size="sm" variant="outline" onClick={() => q.refetch()}>Thử lại</Button></Alert>
     : q.isPending ? <Skeleton className="h-48 w-full" />
       : rows.length === 0 ? <EmptyState title="Chưa có phiên bản cho kỳ dự báo này" hint="Vào Huấn luyện để tạo phiên bản đầu tiên." />
@@ -236,7 +237,9 @@ function Versions({ rows }: { rows: ModelVersion[] }) {
   const stage = useStageAction();
   const busy = !!promote.pendingVersion || !!stage.pendingVersion;
   const { state, dispatch } = useTableState({ pageSize: 10, sortKey: "created_at", sortDir: "desc" }, "mo-hinh:models:v1");
-  const filtered = rows.filter((r) => r.version.toLowerCase().includes(state.search.toLowerCase().trim()));
+  const texts = React.useMemo(() => new Map(rows.map((r) => [r.version, searchText([r.version, STAGE[r.stage as keyof typeof STAGE]?.label, r.dataset_name, r.dataset_version])])), [rows]);
+  const search = React.useDeferredValue(state.search);
+  const filtered = rows.filter((r) => matchesSearch(texts.get(r.version) ?? "", search));
   const cols: Column<ModelVersion>[] = [
     { key: "version", header: "Phiên bản", sortable: true, render: (r) => <span className="break-all font-mono text-xs">{r.version}</span> },
     { key: "stage", header: "Vai trò", sortable: true, render: (r) => {
@@ -276,7 +279,7 @@ function Versions({ rows }: { rows: ModelVersion[] }) {
   return <Card>
     <CardHeader title="Các phiên bản mô hình" desc="Mô hình chạy song song được phát hành ở mọi mốc cạnh mô hình chính và chấm điểm hằng ngày (xem Dự báo, Xếp hạng trực tuyến). Sai số kiểm tra của từng phiên bản không nhất thiết trên cùng mốc." />
     <CardBody className="space-y-3">
-      <SearchInput value={state.search} onChange={(search) => dispatch({ type: "SET_SEARCH", search })} placeholder="Tìm theo mã phiên bản…" />
+      <SearchInput value={state.search} onChange={(search) => dispatch({ type: "SET_SEARCH", search })} placeholder="Tìm theo mã, vai trò, dữ liệu huấn luyện…" />
       <DataTable columns={cols} rows={pageRows(filtered, state)} keyField="version" sortKey={state.sortKey} sortDir={state.sortDir} onSort={(k) => dispatch({ type: "SET_SORT", key: k })} page={tablePage(filtered.length, state)} pageSize={state.pageSize} total={filtered.length} onPageChange={(p) => dispatch({ type: "SET_PAGE", page: p })} />
     </CardBody>
   </Card>;

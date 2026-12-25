@@ -3,7 +3,7 @@ import * as React from "react";
 import { Download } from "lucide-react";
 import { apiBase } from "@/lib/api";
 import { useSite, useStatusReport, useDailyReports, useMeasurements, type StatusDay } from "@/lib/queries";
-import { Card, CardBody, CardHeader, Button, EmptyState, Stat, Badge, Alert, Skeleton } from "@/lib/ui";
+import { Card, CardBody, CardHeader, Button, EmptyState, Stat, Badge, Alert, Skeleton, Busy } from "@/lib/ui";
 import { DataTable, FilterBar, DateRangePicker, type Column } from "@/components/DataTable";
 import { useTableState, tablePage, pageRows } from "@/hooks/useTable";
 import { nf, nf2, fmtDate, fmtDateTime, fmtTime, toISODate } from "@/lib/utils";
@@ -42,7 +42,7 @@ export function StatusTab() {
         <Button variant="outline" className="ml-auto" onClick={() => window.open(`${apiBase()}/api/v1/export/status?from=${range.from}&to=${range.to}`, "_blank")}><Download className="h-4 w-4" />Xuất CSV</Button>
       </FilterBar>
       {q.error && <Alert>{(q.error as Error).message}</Alert>}
-      {q.error ? null : !s ? <Skeleton className="h-48 w-full" /> : rows.length === 0 ? <EmptyState title="Không có số liệu đo trong khoảng này" hint="Chọn khoảng ngày khác, hoặc kiểm tra nguồn gửi số liệu ở trang Nhập liệu & Nguồn." /> : <>
+      {q.error ? null : !s ? <Skeleton className="h-48 w-full" /> : rows.length === 0 ? <EmptyState title="Không có số liệu đo trong khoảng này" hint="Chọn khoảng ngày khác, hoặc kiểm tra nguồn gửi số liệu ở trang Nhập liệu & Nguồn." /> : <Busy busy={q.isPlaceholderData} className="space-y-4">
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-5">
           <Stat label="Sản lượng" value={`${nf.format(Math.round(s.energy_mwh))} MWh`}
             sub={withCommit.length ? `Ngày tới đã cam kết ${nf.format(Math.round(commitE))} MWh (${signed(((commitE - commitA) / commitA) * 100)}%) trên ${withCommit.length} ngày` : `${s.days} ngày có số liệu`} />
@@ -59,7 +59,7 @@ export function StatusTab() {
         </Card>
         <Heatmap from={range.from} to={range.to} days={rows.length} pmax={site.pmax_mw} />
         <StatusTable rows={rows} />
-      </>}
+      </Busy>}
     </>
   );
 }

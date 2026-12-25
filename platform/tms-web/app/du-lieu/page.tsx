@@ -3,9 +3,10 @@ import * as React from "react";
 import Link from "next/link";
 import { CalendarRange, Database, Download } from "lucide-react";
 import { useMeasurements, useBounds, type Measurement } from "@/lib/queries";
-import { PageTitle, Card, CardBody, CardHeader, Button, Badge, Alert, EmptyState, Skeleton } from "@/lib/ui";
+import { PageTitle, Card, CardBody, CardHeader, Button, Badge, Alert, EmptyState, Skeleton, Busy } from "@/lib/ui";
 import { TimeSeriesChart, SERIES } from "@/components/Chart";
 import { nf, nf2, fmtDateTime, fmtDateShort, fmtTime } from "@/lib/utils";
+import { matchesSearch, numberForms, searchText } from "@/lib/search";
 import { DataTable, FilterBar, SearchInput, DateRangePicker, type Column } from "@/components/DataTable";
 import { tableReducer, sortRows, type TableState } from "@/hooks/useTable";
 import { todayISO, addDaysISO, toISODate } from "@/lib/datetime";
@@ -25,23 +26,23 @@ const EMPTY_ROWS: Measurement[] = [];
 export default function DuLieu() {
   const bounds = useBounds();
   const end = (bounds.data?.to && toISODate(bounds.data.to)) || todayISO();
-  const [picked, setRange, ready] = usePersisted("du-lieu:picked", isRange);
-  const [applied, setApplied] = usePersisted("du-lieu:applied", isRange);
-  const [savedTable, setTable] = usePersisted("du-lieu:table:v1", isTable);
-  const active = applied ?? { from: addDaysISO(end, -2), to: end };
-  const range = picked ?? active;
-  const waiting = !ready || (!applied && bounds.isPending);
-  const q = useMeasurements(active.from, active.to, !waiting);
+  // Changing a date loads at once, like the other pages; the previous rows stay (dimmed) until the new ones arrive.
+  const [saved, setRange, ready] = usePersisted("du-lieu:range:v2", isRange);
+  const [savedTable, setTable] = usePersisted("du-lieu:table:v2", isTable);
+  const range = saved ?? { from: addDaysISO(end, -2), to: end };
+  const waiting = !ready || (!saved && bounds.isPending);
+  const q = useMeasurements(range.from, range.to, !waiting);
   const rawRows = q.data?.rows ?? EMPTY_ROWS;
 
   const state = savedTable ?? TABLE_DEFAULT;
   const dispatch = (a: Parameters<typeof tableReducer>[1]) => setTable(tableReducer(state, a));
-  // Client filter by search (on ts string already formatted)
-  const filtered = React.useMemo(() => {
-    if (!state.search) return rawRows;
-    const k = state.search.toLowerCase();
-    return rawRows.filter((r) => r.ts.toLowerCase().includes(k) || String(r.p_thuc_phat_mw ?? "").includes(k));
-  }, [rawRows, state.search]);
+  // Search what the table shows (VN time, 12,35 or 12.35 MW, source), not the raw UTC timestamps the API sends.
+  const texts = React.useMemo(() => rawRows.map((r) => searchText([
+    fmtDateTime(r.ts), fmtDateShort(r.ts), ...numberForms(r.p_thuc_phat_mw, nf2), r.ghi != null ? Math.round(r.ghi) : null,
+    r.is_observed ? "thực đo" : "nội suy",
+  ])), [rawRows]);
+  const search = React.useDeferredValue(state.search);
+  const filtered = React.useMemo(() => (search.trim() ? rawRows.filter((_, i) => matchesSearch(texts[i], search)) : rawRows), [rawRows, texts, search]);
   const sorted = React.useMemo(() => sortRows(filtered as unknown as Record<string, unknown>[], state.sortKey, state.sortDir) as unknown as Measurement[], [filtered, state.sortKey, state.sortDir]);
   const total = sorted.length;
   const page = Math.min(state.page, Math.max(1, Math.ceil(total / state.pageSize)));
@@ -60,7 +61,7 @@ export default function DuLieu() {
     const body = sorted.map((r) => `${r.ts},${r.p_thuc_phat_mw ?? ""},${r.ghi ?? ""},${r.is_observed}`).join("\n");
     const url = URL.createObjectURL(new Blob([head + "\n" + body], { type: "text/csv;charset=utf-8" }));
     const a = document.createElement("a");
-    a.href = url; a.download = `measurements_${applied?.from ?? range.from}_${applied?.to ?? range.to}.csv`; a.click();
+    a.href = url; a.download = `measurements_${range.from}_${range.to}.csv`; a.click();
     URL.revokeObjectURL(url);
   }
 
@@ -79,27 +80,25 @@ export default function DuLieu() {
         right={bounds.data?.count ? <Badge tone="accent">{nf.format(bounds.data.count)} điểm</Badge> : null}
       />
 
-      <FilterBar onReset={() => { setRange(null); setApplied(null); setTable(null); }}>
-        <DateRangePicker from={range.from} to={range.to} onChange={setRange} />
-        <Button onClick={() => { setApplied({ ...range }); setRange({ ...range }); dispatch({ type: "SET_PAGE", page: 1 }); }} loading={q.isFetching}>Tải dữ liệu</Button>
+      <FilterBar onReset={() => { setRange(null); setTable(null); }}>
+        <DateRangePicker from={range.from} to={range.to} end={end} onChange={(v) => { setRange(v); dispatch({ type: "SET_PAGE", page: 1 }); }} />
         {sorted.length > 0 && <Button variant="outline" onClick={exportCsv}><Download className="h-4 w-4" /> CSV</Button>}
-        {applied && <Link href={`/mo-hinh?tab=du-lieu&from=${applied.from}&to=${applied.to}`}
+        <Link href={`/mo-hinh?tab=du-lieu&from=${range.from}&to=${range.to}`}
           className="inline-flex h-10 items-center gap-1.5 rounded-lg px-3 text-sm font-medium text-fg-muted hover:bg-surface-2 hover:text-fg">
-          <CalendarRange className="h-4 w-4" />Dùng khoảng này để huấn luyện</Link>}
-        <span className="hidden text-xs leading-10 text-fg-subtle sm:inline">Hiển thị giờ Việt Nam (UTC+7)</span>
+          <CalendarRange className="h-4 w-4" />Dùng khoảng này để huấn luyện</Link>
       </FilterBar>
       {(bounds.data?.from || bounds.data?.to) && (
-        <p className="text-xs text-fg-subtle">Sẵn có: {fmtDateTime(bounds.data?.from)} → {fmtDateTime(bounds.data?.to)}</p>
+        <p className="text-xs text-fg-subtle">Sẵn có: {fmtDateTime(bounds.data?.from)} → {fmtDateTime(bounds.data?.to)}. Giờ hiển thị là giờ Việt Nam (UTC+7).</p>
       )}
 
       {q.error && <Alert>{(q.error as Error).message}</Alert>}
 
-      {q.isFetching || !ready ? (
+      {q.isPending || !ready ? (
         <Card><CardBody><Skeleton className="h-64 w-full" /></CardBody></Card>
       ) : rawRows.length === 0 ? (
-        <EmptyState icon={<Database className="h-7 w-7" />} title="Không có dữ liệu trong khoảng này" />
+        <EmptyState icon={<Database className="h-7 w-7" />} title="Không có dữ liệu trong khoảng này" hint="Chọn khoảng ngày khác hoặc bấm 7 ngày." />
       ) : (
-        <>
+        <Busy busy={q.isPlaceholderData} className="space-y-5">
           <Card>
             <CardHeader title="Công suất thực phát" desc={`${nf.format(rawRows.length)} điểm · P (MW)`} />
             <CardBody>
@@ -108,11 +107,14 @@ export default function DuLieu() {
           </Card>
 
           <Card>
-            <CardBody className="flex flex-wrap gap-3 p-3">
-              <div className="min-w-[220px] flex-1">
-                <SearchInput value={state.search} onChange={(v) => dispatch({ type: "SET_SEARCH", search: v })} placeholder="Tìm theo thời điểm, công suất…" />
+            <CardBody className="flex flex-wrap items-center gap-3 p-3">
+              <div className="min-w-[min(100%,16rem)] flex-1">
+                <SearchInput value={state.search} onChange={(v) => dispatch({ type: "SET_SEARCH", search: v })}
+                  label="Tìm trong bảng số liệu" placeholder="Tìm theo ngày, giờ, công suất, ví dụ 24/12 10:30 hoặc 13,98…" />
               </div>
-              <span className="self-center text-xs text-fg-subtle">{nf.format(total)} dòng {state.search ? `· lọc từ ${nf.format(rawRows.length)}` : ""}</span>
+              <span className="text-xs tabular-nums text-fg-subtle" aria-live="polite">
+                {state.search ? `${nf.format(total)} / ${nf.format(rawRows.length)} dòng khớp` : `${nf.format(total)} dòng`}
+              </span>
             </CardBody>
           </Card>
 
@@ -128,6 +130,7 @@ export default function DuLieu() {
             total={total}
             onPageChange={(p) => dispatch({ type: "SET_PAGE", page: p })}
             onPageSizeChange={(s) => dispatch({ type: "SET_PAGE_SIZE", size: s })}
+            emptyText={state.search ? `Không có dòng nào khớp “${state.search}”` : undefined}
             cardRender={(row) => {
               const r = row as unknown as Measurement;
               return (
@@ -144,7 +147,7 @@ export default function DuLieu() {
               );
             }}
           />
-        </>
+        </Busy>
       )}
     </div>
   );

@@ -2,7 +2,7 @@
 import * as React from "react";
 import { ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, ChevronDown, Search, X } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { Card, Field } from "@/lib/ui";
+import { Card, Field, Select, inputCls } from "@/lib/ui";
 import { DatePicker } from "@/components/DatePicker";
 import { RANGE_PRESETS, rangePreset, setRangeEnd } from "@/lib/datetime";
 
@@ -141,13 +141,14 @@ function PaginationBar({ page, totalPages, total, pageSize, onPageChange, onPage
       </span>
       <div className="flex items-center gap-2">
         {onPageSizeChange && (
-          <select
+          <Select
             value={pageSize}
             onChange={(e) => onPageSizeChange(Number(e.target.value))}
-            className="rounded-md border border-border bg-surface px-2 py-1 text-sm"
+            aria-label="Số dòng mỗi trang"
+            className="h-8 rounded-md pl-2.5"
           >
             {[10, 20, 50, 100].map((n) => <option key={n} value={n}>{n}/trang</option>)}
-          </select>
+          </Select>
         )}
         <button
           onClick={() => onPageChange(page - 1)}
@@ -172,20 +173,28 @@ function PaginationBar({ page, totalPages, total, pageSize, onPageChange, onPage
 }
 
 // ── Search input ────────────────────────────────────────────────────────────
-export function SearchInput({ value, onChange, placeholder = "Tìm kiếm…" }: {
+/** Same height and border as the other fields, so it lines up with selects and date fields in one row. */
+export function SearchInput({ value, onChange, placeholder = "Tìm kiếm…", label }: {
   value: string; onChange: (v: string) => void; placeholder?: string;
+  /** Read by screen readers; the placeholder alone disappears once typing starts. */
+  label?: string;
 }) {
   return (
     <div className="relative">
-      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-subtle" />
+      <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-subtle" />
       <input
+        type="search"
         value={value}
         onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Escape" && value) { e.preventDefault(); onChange(""); } }}
         placeholder={placeholder}
-        className="h-9 w-full rounded-lg border border-border bg-surface pl-8 pr-8 text-sm outline-none placeholder:text-fg-subtle focus:border-brand focus:ring-2 focus:ring-brand-weak"
+        aria-label={label ?? placeholder.replace(/…$/, "")}
+        autoComplete="off"
+        spellCheck={false}
+        className={cn(inputCls, "w-full pl-9 pr-10 [&::-webkit-search-cancel-button]:hidden")}
       />
       {value && (
-        <button onClick={() => onChange("")} className="absolute right-2 top-1/2 -translate-y-1/2 text-fg-subtle hover:text-fg" aria-label="Xóa">
+        <button type="button" onClick={() => onChange("")} className="absolute right-1 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-2 hover:text-fg" aria-label="Xoá nội dung tìm kiếm">
           <X className="h-4 w-4" />
         </button>
       )}
@@ -194,6 +203,10 @@ export function SearchInput({ value, onChange, placeholder = "Tìm kiếm…" }:
 }
 
 // ── Date range picker (ISO values, dd/MM/yyyy display) ─────────────────────
+/** On a phone the two dates share one row at equal width; from sm up they keep the usual field width. */
+export const RANGE_FIELD = "min-w-[9.5rem] flex-1 sm:flex-none";
+export const RANGE_INPUT = "w-full sm:w-40";
+
 /** Keeps from ≤ to (editing one end drags the other); `end` adds quick ranges counted back from it. */
 export function DateRangePicker({ from, to, onChange, end }: {
   from: string; to: string;
@@ -203,10 +216,10 @@ export function DateRangePicker({ from, to, onChange, end }: {
   const r = { from, to };
   return (
     <>
-      <Field label="Từ ngày"><DatePicker value={from} highlight={r} onChange={(v) => onChange(setRangeEnd(r, "from", v))} /></Field>
-      <Field label="Đến ngày"><DatePicker value={to} highlight={r} onChange={(v) => onChange(setRangeEnd(r, "to", v))} /></Field>
+      <Field label="Từ ngày" className={RANGE_FIELD}><DatePicker value={from} highlight={r} onChange={(v) => onChange(setRangeEnd(r, "from", v))} className={RANGE_INPUT} /></Field>
+      <Field label="Đến ngày" className={RANGE_FIELD}><DatePicker value={to} highlight={r} onChange={(v) => onChange(setRangeEnd(r, "to", v))} className={RANGE_INPUT} /></Field>
       {end && (
-        <div role="group" aria-label="Khoảng nhanh" className="flex h-10 items-center gap-1">
+        <div role="group" aria-label="Khoảng nhanh" className="flex h-10 flex-wrap items-center gap-1">
           {RANGE_PRESETS.map((p) => {
             const v = rangePreset(p.key, end);
             const on = v.from === from && v.to === to;

@@ -13,6 +13,7 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/gorilla/websocket"
+	"tms/gateway/internal/cache"
 	"tms/gateway/internal/proxy"
 	"tms/go-kernel/auth"
 	"tms/go-kernel/config"
@@ -73,6 +74,20 @@ func main() {
 			next.ServeHTTP(w, req)
 		})
 	})
+	// Short-lived memory cache for the read-only report endpoints the dashboard polls (package cache):
+	// a write through the gateway empties it, the TTL bounds changes made inside the services.
+	// TMS_API_CACHE=off turns it off.
+	if config.Str("TMS_API_CACHE", "on") != "off" {
+		r.Use(cache.New([]cache.Rule{
+			{Prefix: "/api/v1/reports", TTL: 30 * time.Second},
+			{Prefix: "/api/v1/forecasts", TTL: 20 * time.Second},
+			{Prefix: "/api/v1/measurements", TTL: 15 * time.Second},
+			{Prefix: "/api/v1/sources/status", TTL: 15 * time.Second},
+			{Prefix: "/api/v1/ingest/jobs", TTL: 15 * time.Second, Exact: true}, // not /ingest/jobs/{id}, which clients poll
+			{Prefix: "/api/v1/ingest/contract", TTL: 5 * time.Minute},
+			{Prefix: "/api/v1/weather/coverage", TTL: time.Minute},
+		}).Middleware)
+	}
 	h := &hub{cs: map[*websocket.Conn]struct{}{}}
 
 	r.Get("/health", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
