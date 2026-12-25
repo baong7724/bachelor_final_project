@@ -69,7 +69,7 @@ export function Overview({ type, site, models, jobs, schedules, bounds }: {
           <Trigger on={!!weekly?.enabled} label="Định kỳ" value={weekly ? `${scheduleCadence(weekly)}${weekly.next_at ? `, lần tới ${fmtDateTime(weekly.next_at).slice(0, 16)}` : ""}` : "chưa có lịch"}
             note={shortIds(weekly?.last_message) || undefined} />
           <Trigger on={!!settings?.triggers.mape.enabled} label="Sai số chính thức vượt ngưỡng"
-            value={trig?.official_mape != null ? `${settings?.triggers.mape.window_days ?? 7} ngày gần nhất ${pct(trig.official_mape)} / ngưỡng ${trig.threshold}%` : "chưa có báo cáo đã chốt"}
+            value={trig?.official_mape != null ? `${settings?.triggers.mape.window_days ?? 7} ngày gần nhất ${pct(trig.official_mape)} / ngưỡng ${dec(trig.threshold)}%` : "chưa có báo cáo đã chốt"}
             alarm={trig?.official_mape != null && trig.official_mape > trig.threshold} />
           <Trigger on={!!settings?.triggers.drift.enabled} label="Thời tiết khác dữ liệu đã học"
             value={worstPsi ? `PSI lớn nhất ${worstPsi[0]} = ${dec(worstPsi[1])} / ngưỡng ${dec(settings?.triggers.drift.psi)}` : "mô hình chính chưa có phiên bản dữ liệu đóng băng"}

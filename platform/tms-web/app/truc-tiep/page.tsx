@@ -11,7 +11,7 @@ import {
 } from "@/lib/queries";
 import { PageTitle, Card, CardBody, CardHeader, Badge, Alert, Stat, Skeleton, Button, Tabs, TabsList, TabTrigger } from "@/lib/ui";
 import { LiveChart, MODEL_COLORS } from "@/components/Chart";
-import { nf2, nf0, fmtTime, fmtDate, fmtDateShort, fmtDateTime, fmtRelative, fmtWeekdayDate, addDaysISO, toISODate } from "@/lib/utils";
+import { nf, nf2, nf0, fmtTime, fmtDate, fmtDateShort, fmtDateTime, fmtRelative, fmtWeekdayDate, addDaysISO, toISODate } from "@/lib/utils";
 import { daySlots, groupStreams, runningMape } from "@/lib/series";
 
 const SLOT = 30 * 60_000;
@@ -122,7 +122,7 @@ export default function TrucTiep() {
           sub={latest?.f ? `dự báo ${nf2.format(latest.f.p_pred_mw)} MW, lệch ${nf2.format((Math.abs(latest.p - latest.f.p_pred_mw) / site.pmax_mw) * 100)}% Pđm` : "Chưa có cặp dự báo và thực tế"} />
         <Stat label="Sai số hôm nay" value={score.mape != null ? `${nf2.format(score.mape)}%` : "—"}
           tone={score.mape == null ? "default" : score.mape <= thr ? "ok" : "danger"}
-          sub={score.mape == null ? `ngưỡng ${thr}%` : `${score.mape <= thr ? "đang đạt" : "đang vượt"} ngưỡng ${thr}%, trên ${score.n} mốc`} />
+          sub={score.mape == null ? `ngưỡng ${nf.format(thr)}%` : `${score.mape <= thr ? "đang đạt" : "đang vượt"} ngưỡng ${nf.format(thr)}%, trên ${score.n} mốc`} />
         <Stat label="Sản lượng đến giờ" value={`${nf2.format(view.energy)} MWh`} sub={view.forecastEnergy ? `${label.toLowerCase()} dự báo cùng khoảng: ${nf2.format(view.forecastEnergy)} MWh` : "chưa có dự báo để so"} />
       </div>
 

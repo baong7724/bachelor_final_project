@@ -724,3 +724,12 @@ cd platform/tms-web && npm run build
 - `tms-forecast`: `GET /forecasts/runs?actuals=0` bỏ phép đếm `n_actual` từng run (nhật ký "Hoạt động hôm nay" không dùng nó; vẫn 1,5–3 s trên live dù đã có cận thời gian).
 - Quyển ĐATN: mục giao diện nói "cached hooks … every action invalidates the data it affects" (đúng); chưa có cache phía gateway → đề xuất thêm một câu khi user đồng ý.
 - Verify: `go build/vet/test` 6 module ✓ (gateway 8 test mới, `-race -count=3` ✓); chạy gateway thật với service giả: MISS → HIT (giữ CORS, Content-Length), POST → MISS, `/schedules` không cache ✓; `node --test` 24 ✓ (search 4 mới), `tsc` ✓, `eslint .` 0 lỗi, `npm run build` ✓; Playwright trên bản build (proxy → Vercel live, chỉ đọc): "10:30" 3 dòng, "24/12" 27, "24/12 10:30" 1, "13,98"/"13.98" 1, Esc xoá, bấm 7 ngày tải 174 dòng không nháy skeleton, không lỗi console; chụp desktop/điện thoại/tối. Python không đổi.
+
+## Phiên 2026-12-25 (3) — Bộ chọn mô hình cần so (So sánh dự báo)
+- Mục tiêu (user): danh sách "Mô hình cần so" thô (mọi phiên bản một lưới checkbox, D có 21 bản); khi số mô hình tăng, nhiều bản lỗi/không đạt/cũ thì cần cách chọn gọn hơn; lưu trữ mô hình lâu dài cũng cần tính (đang chờ user chọn trên thẻ quyết định).
+- Skills: `vercel-react-best-practices`, `frontend-design`, `web-design-guidelines` (đã nạp trong phiên).
+- `app/du-bao/ModelPicker.tsx` (mới): nhóm Đang chạy (chính + song song, mặc định) / Chờ chạy song song / Thử nghiệm / Lưu trữ / Tất cả kèm số lượng; tìm theo mã, vai trò, dữ liệu, loại đầu vào (gập dấu, tìm xuyên nhóm); mỗi dòng có vai trò, sai số kiểm tra (đỏ khi vượt ngưỡng), khoảng dữ liệu học MM/yyyy; sắp xếp theo vai trò rồi mới nhất; 8 dòng rồi "Xem thêm"; ô đã chọn hiện thành thẻ có nút bỏ; nút "Chọn các mô hình đang chạy", "Bỏ chọn tất cả"; khi đủ 7 thì khoá các ô còn lại và nói lý do.
+- Nhãn vai trò dùng chung `STAGE` của Mô hình (trước đây So sánh dự báo ghi "ứng viên", Mô hình ghi "chờ chạy song song").
+- Ngưỡng in kiểu Việt (11,5% thay 11.5%) ở So sánh dự báo, Trực tiếp, đồng hồ sai số, Tổng quan MLOps.
+- Số đo file mô hình của nhóm (project files): 32 MB (D), 125 MB (D1), 233 MB (D2); trainer lưu `joblib` compress=3 vào volume `/registry`, không có cơ chế dọn.
+- Verify: `tsc` ✓, `eslint .` 0 lỗi, `node --test` 24 ✓, `npm run build` ✓; Playwright trên bản build (đọc API live): chọn nhanh 4 mô hình đang chạy, tìm "20261029" ra 2 bản ở nhóm khác, nhóm Thử nghiệm 8 dòng đầu; chụp desktop và điện thoại, không lỗi console.
